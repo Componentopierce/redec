@@ -274,6 +274,72 @@ and its callees used redec's argument types.
 lines, so names from an IDA or Ghidra database can be exported as that file and
 applied before redec decompiles.
 
+## Prompting Claude
+
+Give Claude the binary path, say which tool goes first, and say what you want back.
+Short and direct works best. Templates:
+
+**Triage a new dump**
+
+> New dump at `D:/dumps/game.exe`. Use redec first: info, imports, strings. Find
+> what handles save files and decompile the top candidates. Headless, no computer use.
+
+**Find code from a string**
+
+> With redec, find every function that uses the string `"config.ini"`, list their
+> callers, and decompile the two most likely loaders.
+
+**Narrow with redec, finish in IDA**
+
+> Narrow it down with redec. Then `redec export-ida-preload` the binary, apply it
+> with `scripts/ida_apply.py`, open the `.i64` in the IDA headless MCP, and give me
+> Hex-Rays output for the candidates with their parameters typed.
+
+**Narrow with redec, finish in Ghidra**
+
+> Open `game.exe` in the Ghidra headless MCP, run redec's `export-ghidra` script
+> with `ghidra.script` (`write: true`), then decompile `sub_1400A2F10` and rename
+> what it calls.
+
+**Re-find an offset after a patch**
+
+> The game updated. `redec bindiff old.exe new.exe`, then re-find the function at
+> `0x1400A2F10` in the new build by its strings and callers. Give me the new
+> offset and a byte signature, dated.
+
+**Search the whole binary**
+
+> `redec dump` the binary to `D:/dumps/game_redec`, then `rg` the structured C for
+> every write to offset `0x2C8`.
+
+## Making redec the default
+
+Claude follows `CLAUDE.md`. Add this to `~/.claude/CLAUDE.md` (every project) or a
+project's own `CLAUDE.md`, and Claude reaches for redec first and the headless
+IDA and Ghidra servers for the deep work, without being told each time:
+
+```markdown
+## Reverse engineering tools
+
+- First pass on any new binary or dump: the redec MCP (`redec_*` tools) or the
+  `redec` CLI. Start with info, imports, strings, then xref, callers/callees, and
+  decompile. It loads in seconds, so do not wait on an IDA or Ghidra analysis to
+  find where to look.
+- Deep work on what redec narrows down: ida-headless-mcp (Hex-Rays, types,
+  renames) or ghidra-headless-mcp.
+- Carry redec's results into a database: `redec export-ida-preload` plus
+  `scripts/ida_apply.py` for IDA, `redec export-ghidra` plus `ghidra.script`
+  (`write: true`) for Ghidra.
+- Work headless. No computer use for reverse engineering.
+- Binaries are read-only. Work on dumps or copies.
+- Confirm anything load-bearing (offsets, struct layouts) in IDA or Ghidra before
+  relying on it; redec's expressions are not validated against them.
+```
+
+The three servers must be registered (see
+[Using redec with Ghidra and IDA headless MCP](#using-redec-with-ghidra-and-ida-headless-mcp)).
+Check with `claude mcp list`.
+
 ## Speed
 
 Measured 2026-12-04 on Windows 11, 16 threads, release build. "Full decompile" is

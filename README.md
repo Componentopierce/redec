@@ -16,7 +16,8 @@ exports its function list, names, and prototypes to Ghidra and IDA.
 
 Using it with Claude, Ghidra, or IDA? [docs/claude-mcp.md](docs/claude-mcp.md)
 covers what it is for, how MCP works, which Claude model to use, setup for Claude
-Code and Claude Desktop, and the handoff to the Ghidra and IDA headless MCP servers.
+Code and Claude Desktop, the handoff to the Ghidra and IDA headless MCP servers,
+prompts that work, and how to make redec Claude's default first pass.
 
 ## Speed
 
@@ -200,6 +201,36 @@ and the return type, and emits a typed signature with local declarations.
   reconstruction.
 - Call-argument arity is heuristic (x64 integer convention registers).
 - The Capstone backend is behind a feature flag; iced-x86 is the default.
+
+## Credits
+
+redec stands on these projects:
+
+- **[iced-x86](https://github.com/icedland/iced)** (MIT): the x86/x64 decoder
+  behind every instruction redec reads. It is the default disassembler backend and
+  the reason the xref sweep reaches 120M instructions/s.
+- **[iced](https://github.com/iced-rs/iced)** (MIT), by Héctor Ramón Jiménez and
+  contributors: the GUI toolkit for `redec-gui`, including `iced_test` for its
+  headless UI tests. Unrelated to iced-x86 despite the name.
+- **[object](https://github.com/gimli-rs/object)** (MIT or Apache-2.0): PE parsing.
+- **[rayon](https://github.com/rayon-rs/rayon)** (MIT or Apache-2.0): the parallel
+  decompile and xref sweep.
+- **[Capstone](https://www.capstone-engine.org/)** (BSD-3-Clause): the optional
+  second disassembler backend.
+- **[clap](https://github.com/clap-rs/clap)**, **[serde](https://github.com/serde-rs/serde)**,
+  **[anyhow](https://github.com/dtolnay/anyhow)**, **[thiserror](https://github.com/dtolnay/thiserror)**
+  (MIT or Apache-2.0), **[rfd](https://github.com/PolyMeilex/rfd)** and
+  **[winresource](https://github.com/BenjaminRi/winresource)** (MIT): the CLI,
+  JSON, errors, file dialogs, and the exe icon.
+
+redec works alongside, and is measured against:
+
+- **[Ghidra](https://github.com/NationalSecurityAgency/ghidra)** (NSA, Apache-2.0)
+  and **[IDA Pro](https://hex-rays.com/ida-pro)** with Hex-Rays: the reference
+  decompilers and the export targets.
+- **[ghidra-headless-mcp](https://github.com/mrphrazer/ghidra-headless-mcp)** by
+  mrphrazer and **[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp)** by
+  mrexodia and contributors: the headless MCP servers redec hands off to.
 
 ## License
 
