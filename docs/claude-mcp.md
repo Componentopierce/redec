@@ -1,0 +1,290 @@
+# redec with Claude, Ghidra, and IDA
+
+This guide covers what redec is good for, how MCP connects it to Claude, how to run
+it headless, and how to use it alongside the Ghidra and IDA headless MCP servers.
+
+## What redec does
+
+redec reads a Windows PE binary (`.exe`, `.dll`, x86 or x64) and turns its machine
+code into readable pseudo-C. Along the way it builds the facts you need to find
+your way around a binary:
+
+- **Functions**: every function start, from `.pdata`, exports, and code flow.
+- **Disassembly and control-flow graphs** for each function.
+- **Pseudo-C** with `if`/`else` and loops recovered, strings and call targets
+  resolved, and scalar types and x64 parameters inferred.
+- **Cross-references**: who calls a function, what it calls, and every code
+  reference to an address.
+- **Strings and imports**, with the code that uses them.
+
+It does this for *every* function in parallel, so a whole binary takes seconds
+rather than the minutes or hours a full Ghidra or IDA analysis takes.
+
+## Why it helps
+
+Most reverse-engineering time goes into finding *where* to look. redec makes that
+part nearly free:
+
+- **Triage in seconds.** Load an 8 MB DLL and get every function, string, import,
+  and xref in under a quarter of a second. Ask "which function uses this string,
+  and what calls it?" without waiting for an analysis pass.
+- **Grep the whole binary.** `redec dump` writes every function as pseudo-C to
+  disk with call/string indexes, so `rg` or an agent can search all of it at once.
+- **Diff patches.** `redec bindiff old.dll new.dll` lists identical, added, and
+  removed functions, which is useful for re-finding offsets after a game update.
+- **Feed the heavy tools.** Export redec's function list, names, and prototypes
+  straight into a Ghidra or IDA database, then do the deep work there.
+- **Give an agent a fast decompiler.** Over MCP, Claude can ask redec questions
+  about a binary and get answers back instantly. A 2 minute analysis per question
+  breaks the conversation; a 0.1 s answer does not.
+
+redec does not replace Ghidra or IDA. Their decompilers produce better output, and
+they have struct recovery, debuggers, and years of heuristics. redec is the fast
+first pass and the search index; they are the workbench.
+
+## How MCP works
+
+MCP (Model Context Protocol) is how Claude talks to local tools. An MCP server is
+just a program; Claude starts it as a child process and exchanges JSON messages
+with it over stdin and stdout.
+
+```
+ ┌──────────────┐  starts process   ┌──────────────┐
+ │ Claude Code  │ ────────────────▶ │  redec-mcp   │
+ │ (MCP client) │                   │ (MCP server) │
+ │              │ ── JSON-RPC ───▶  │              │──▶ redec-core engine
+ │              │ ◀── results ───── │  cache: one  │     (load, analyze,
+ └──────────────┘   stdin/stdout    │  Program per │      decompile)
+                                    │  binary path │
+                                    └──────────────┘
+```
+
+One conversation looks like this:
+
+1. **Handshake.** Claude sends `initialize`; redec answers with its name and
+   version.
+2. **Discovery.** Claude sends `tools/list`; redec answers with its tools, each
+   with a description and a JSON schema for its arguments. This is how Claude
+   knows `redec_decompile` exists and takes a `path` and a `target`.
+3. **Calls.** When you ask something like "what does the entry point do?",
+   Claude picks a tool and sends `tools/call` with arguments. redec runs it
+   and returns text, which goes into Claude's context. Claude reads it and
+   decides the next call: decompile a callee, list xrefs to a string, and so on.
+
+The first call on a binary loads and analyzes it; redec keeps that `Program` in
+memory, keyed by path, so every later call on the same binary is instant.
+
+You can drive the protocol by hand to see it work. Each line is one message:
+
+```powershell
+@'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"redec_info","arguments":{"path":"C:/Windows/System32/notepad.exe"}}}
+'@ | .\target\release\redec-mcp.exe
+```
+
+The third reply contains:
+
+```
+arch x86-64
+image_base 0x140000000
+entry 0x1400019c0
+functions 453
+strings 750
+xrefs 10039
+```
+
+### Tools
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `redec_info` | `path` | arch, image base, entry, function/string/xref counts |
+| `redec_functions` | `path`, `limit` (50) | address, size, name per function |
+| `redec_decompile` | `path`, `target` | structured pseudo-C |
+| `redec_disasm` | `path`, `target` | disassembly |
+| `redec_xref` | `path`, `target` | code references to an address (call/jump/data) |
+| `redec_callers` | `path`, `target` | functions that call the target |
+| `redec_callees` | `path`, `target` | functions the target calls |
+| `redec_strings` | `path`, `limit` (100) | strings with addresses |
+| `redec_imports` | `path` | IAT slot, module, import name or ordinal |
+
+`target` is a hex address (`0x140001000` or `140001000`) or a symbol name.
+
+## Running headless
+
+Everything in redec runs without a window. Build once:
+
+```powershell
+cargo build --release
+```
+
+**CLI:** one command per question, plain text out, easy to script:
+
+```powershell
+.\target\release\redec.exe info    game.exe
+.\target\release\redec.exe decomp  game.exe 0x1400019c0
+.\target\release\redec.exe callers game.exe 0x140001260
+.\target\release\redec.exe dump    game.exe --out game_dump
+```
+
+**MCP server:** `redec-mcp.exe` takes no arguments and waits for JSON-RPC on stdin.
+It is meant to be started by an MCP client such as Claude Code, but anything that
+can write lines to a process works.
+
+## Connecting redec to Claude
+
+### Claude Code
+
+Register the server once for your user (available in every project):
+
+```powershell
+claude mcp add -s user redec -- C:/path/to/redec/target/release/redec-mcp.exe
+```
+
+Check it is connected with `claude mcp list`, or `/mcp` inside a session. Then
+just ask in plain language:
+
+> Load `D:/Games/Foo/foo.exe` with redec. Find the strings that mention "save",
+> show which functions use them, and decompile the most likely save routine.
+
+Claude will chain `redec_strings` → `redec_xref` → `redec_decompile` → `redec_callers`
+on its own.
+
+### Claude Desktop
+
+Add redec to `claude_desktop_config.json` (Settings → Developer → Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "redec": {
+      "command": "C:/path/to/redec/target/release/redec-mcp.exe",
+      "args": []
+    }
+  }
+}
+```
+
+Restart Claude Desktop to load it.
+
+### Rebuilding while Claude is running
+
+Windows locks `redec-mcp.exe` while a Claude session is running it, so
+`cargo build --release` fails with `Access is denied`. Either build into
+another directory (`cargo build --release --target-dir target-dev`) and test
+there, or close the session (or reconnect via `/mcp`) before rebuilding.
+
+## Using redec with Ghidra and IDA headless MCP
+
+Run all three as MCP servers and Claude can use each for what it does best:
+
+| Job | Use |
+|---|---|
+| Find functions, strings, xrefs, call paths across the whole binary | **redec**: seconds, no analysis wait |
+| Decompile many functions quickly to read or search | **redec** (`redec_decompile`, `redec dump`) |
+| High-quality decompile of the functions that matter | **IDA** (Hex-Rays) or **Ghidra** |
+| Struct/type recovery, renaming, retyping, saved databases | **IDA** or **Ghidra** |
+| Bring redec's function list and prototypes into a database | `redec export-*`, then the steps below |
+
+A typical session: *"Use redec to find the function that reads `config.ini` and
+its callers, then open the binary in IDA and decompile those with Hex-Rays."*
+redec narrows thousands of functions to a handful in a second; IDA spends its
+time only on those.
+
+Example registration (paths are yours):
+
+```powershell
+claude mcp add -s user redec -- C:/path/to/redec/target/release/redec-mcp.exe
+claude mcp add -s user ghidra-headless-mcp -- C:/path/to/ghidra-headless-mcp/.venv/Scripts/python.exe C:/path/to/ghidra-headless-mcp/ghidra_headless_mcp.py
+claude mcp add -s user ida-headless-mcp -- python C:/path/to/ida-headless-mcp/ida_headless.py
+```
+
+The Ghidra server needs `GHIDRA_INSTALL_DIR` (and `JAVA_HOME`) in its environment;
+add them with `-e NAME=value` on the `claude mcp add` line.
+
+### Ghidra: apply redec's functions and names
+
+1. Export a Ghidra script:
+
+   ```powershell
+   .\target\release\redec.exe export-ghidra game.exe --out redec_ghidra.py
+   ```
+
+2. In Claude, with the Ghidra headless MCP:
+   - `program_open` the binary (`update_analysis: false` is enough; the script
+     creates any function Ghidra has not found).
+   - `ghidra.script` with `path` set to `redec_ghidra.py`, the `session_id`, and
+     `write: true`.
+
+   It prints `redec: named N functions (C created, F failed)`.
+
+The same script runs in Ghidra's Script Manager or with
+`analyzeHeadless <project> <name> -import game.exe -postScript redec_ghidra.py`.
+
+On `notepad.exe` with no Ghidra analysis, the script named all 453 functions
+(64 created, 0 failed).
+
+### IDA: apply redec's functions, names, and prototypes
+
+The IDA headless MCP has no tool for running a script unless its server is
+started with `--unsafe`, so apply the export with idalib first and open the
+resulting database:
+
+1. Export an IDAPython script:
+
+   ```powershell
+   .\target\release\redec.exe export-ida game.exe --out redec_ida.py           # names + prototypes
+   .\target\release\redec.exe export-ida-preload game.exe --out redec_ida.py   # also creates every function; for a cold database
+   ```
+
+2. Apply it headless (needs IDA 9 with idalib and its `idapro` Python package):
+
+   ```powershell
+   python scripts/ida_apply.py game.exe redec_ida.py
+   ```
+
+   This opens the binary with idalib, runs IDA's analysis, runs the script, and
+   saves `game.exe.i64` beside it.
+
+3. In Claude, `idalib_open` the `.i64` with `run_auto_analysis: false`.
+   Hex-Rays output now uses redec's prototypes.
+
+In the GUI, the same script runs from File → Script file (Alt+F7).
+
+On `notepad.exe`, IDA's open and analysis took 4.3 s and the redec script 0.7 s;
+Hex-Rays then showed redec's signature (`void *sub_140001094(int64_t rcx, void *rdx)`),
+and its callees used redec's argument types.
+
+### Names back into redec
+
+`redec dump --names` and `redec-gui --names` take a text file of `address name`
+lines, so names from an IDA or Ghidra database can be exported as that file and
+applied before redec decompiles.
+
+## Speed
+
+Measured 2026-12-04 on Windows 11, 16 threads, release build. "Full decompile" is
+`redec decomp-all`: every function to pseudo-C, in parallel.
+
+| Binary | Size | Functions | Load + analysis | Full decompile |
+|---|---|---|---|---|
+| `notepad.exe` | 1 MB | 453 | 0.09 s | 0.45 s |
+| `ntdll.dll` | 3 MB | 4,309 | | 0.90 s (4,800 fns/s) |
+| `shell32.dll` | 8 MB | 23,875 | 0.16 s | 2.68 s (8,905 fns/s) |
+| `msedge.dll` 158.0.4370.45 | 368 MB | 907,859 | | 152 s (5,967 fns/s) |
+
+Small binaries are dominated by process start-up; throughput rises with size.
+
+Against IDA on the same `shell32.dll` (IDA 9, idalib, headless):
+
+| | redec | IDA |
+|---|---|---|
+| Load + analysis | 0.16 s | 121.5 s |
+| Functions found | 23,875 | 34,062 |
+| Decompile speed | 8,905 fns/s | 25 fns/s (Hex-Rays, 2,000-function sample) |
+| Whole binary to C | 2.7 s | about 23 min (extrapolated) |
+
+IDA finds more functions and Hex-Rays output is more polished; redec answers in
+the time IDA takes to start. That gap is why the combination works: redec to
+search and narrow, IDA or Ghidra to finish.

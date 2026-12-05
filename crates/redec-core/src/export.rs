@@ -168,28 +168,41 @@ pub fn ida_preload_script(prog: &Program) -> String {
     s
 }
 
-/// A Ghidra Python script (run in the Script Manager / headless) that renames
-/// functions and sets their signatures, creating the function if absent.
+/// A Ghidra Python script (Script Manager, analyzeHeadless, or PyGhidra) that
+/// creates any function Ghidra has not found and names every function. The
+/// recovered signature is kept as a comment on each line. Works on an analyzed
+/// or a cold program; an address Ghidra refuses is counted and skipped.
 pub fn ghidra_script(prog: &Program) -> String {
     let mut s = String::from(
-        "# redec -> Ghidra. Run in Ghidra's Script Manager (Python).\n\
+        "# redec -> Ghidra. Run in Ghidra's Script Manager, analyzeHeadless -postScript,\n\
+         # or a headless MCP's script tool. Jython and PyGhidra both work.\n\
          from ghidra.program.model.symbol import SourceType\n\
          fm = currentProgram.getFunctionManager()\n\
-         base = currentProgram.getImageBase()\n\
-         st = currentProgram.getAddressFactory().getDefaultAddressSpace()\n\n\
-         def at(va):\n\
-         \x20   return st.getAddress(va)\n\n\
+         st = currentProgram.getAddressFactory().getDefaultAddressSpace()\n\
+         stats = {'named': 0, 'created': 0, 'failed': 0}\n\n\
          def apply(va, name):\n\
-         \x20   a = at(va)\n\
-         \x20   f = fm.getFunctionAt(a)\n\
-         \x20   if f is None:\n\
-         \x20       f = fm.createFunction(name, a, None, SourceType.USER_DEFINED)\n\
-         \x20   if f is not None:\n\
-         \x20       f.setName(name, SourceType.USER_DEFINED)\n\n",
+         \x20   a = st.getAddress(va)\n\
+         \x20   try:\n\
+         \x20       f = fm.getFunctionAt(a)\n\
+         \x20       if f is None:\n\
+         \x20           disassemble(a)\n\
+         \x20           f = createFunction(a, name)\n\
+         \x20           if f is not None:\n\
+         \x20               stats['created'] += 1\n\
+         \x20       if f is None:\n\
+         \x20           stats['failed'] += 1\n\
+         \x20           return\n\
+         \x20       f.setName(name, SourceType.USER_DEFINED)\n\
+         \x20       stats['named'] += 1\n\
+         \x20   except Exception:\n\
+         \x20       stats['failed'] += 1\n\n",
     );
     for (va, name, sig) in signatures(prog) {
         s.push_str(&format!("apply({:#x}, {:?})  # {}\n", va, name, sig));
     }
-    s.push_str(&format!("print('redec: applied {} functions')\n", prog.funcs.len()));
+    s.push_str(
+        "print('redec: named %d functions (%d created, %d failed)' % \
+         (stats['named'], stats['created'], stats['failed']))\n",
+    );
     s
 }

@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img alt="redec" src="assets/wordmark-light.svg" width="520">
+  </picture>
+</p>
+
 # redec
 
 A fast, multithreaded decompiler engine written from scratch in Rust. It loads PE
@@ -6,6 +13,10 @@ recovers structure (`if`/`else`, `while`/`do-while`), resolves strings and call
 targets, and emits readable pseudo-C — from a CLI, a headless MCP server, or a GUI.
 
 Built to be *extremely* fast: it decompiles a whole binary in parallel.
+
+**Using it with Claude, Ghidra, or IDA?** See [docs/claude-mcp.md](docs/claude-mcp.md):
+what it is for, how MCP works, setup for Claude Code and Claude Desktop, and
+step-by-step handoff to the Ghidra and IDA headless MCP servers.
 
 ## Performance
 
@@ -21,6 +32,12 @@ Measured on a 16-core machine, release build (full decompile to pseudo-C of
 Load + full analysis (strings + xref sweep + function discovery) of the 368 MB,
 1.66M-function `msedge.dll` takes **2.5 seconds**. The cross-reference sweep runs at
 ~120M instructions/sec.
+
+A second run on 2026-12-04 (16 threads, Windows 11): `shell32.dll` (8 MB, 23,875
+functions) loads in 0.16 s and fully decompiles in 2.7 s; IDA 9 took 121.5 s to
+analyze the same file and Hex-Rays ran at 25 functions/s. `msedge.dll`
+158.0.4370.45 (368 MB) found 907,859 functions and decompiled in 152 s. Details
+in [docs/claude-mcp.md](docs/claude-mcp.md#speed).
 
 ## Workspace
 
@@ -55,15 +72,19 @@ redec disasm <binary> <addr|name>   # disassemble a function
 redec decomp <binary> <addr|name>   # structured pseudo-C (if/else + loops)
 redec pseudo <binary> <addr|name>   # goto-form pseudo-C
 redec strings <binary>              # extracted strings
+redec imports <binary>              # PE imports: IAT slot, module, name/ordinal
+redec constants <binary> <value>    # find a value used as a 32/64-bit immediate
 redec xref <binary> <addr>          # code references to an address
 redec callers <binary> <addr>       # functions that call a function
 redec callees <binary> <addr>       # functions a function calls
+redec audit <binary> [--json f]     # decompile everything, report what stayed unresolved
 redec bench <binary>                # analysis throughput
 redec decomp-all <binary> [--out d] # decompile every function in parallel
 redec bindiff <a> <b>               # diff two binaries (identical/added/removed)
 redec export-headers <bin> --out f  # C header of recovered prototypes (IDA-parseable)
 redec export-ida <bin> --out f.py   # IDAPython: name functions + apply prototypes
-redec export-ghidra <bin> --out f.py# Ghidra Python: name functions + signatures
+redec export-ida-preload <bin> --out f.py  # IDAPython for a cold database: create + name + type
+redec export-ghidra <bin> --out f.py# Ghidra Python: create + name functions
 ```
 
 `<addr>` accepts hex (`0x140001000` or `140001000`), a symbol, or a `sub_xxxx` name.
@@ -72,8 +93,17 @@ redec export-ghidra <bin> --out f.py# Ghidra Python: name functions + signatures
 
 `redec-mcp` speaks newline-delimited JSON-RPC 2.0 on stdio and exposes the tools
 `redec_info`, `redec_functions`, `redec_disasm`, `redec_decompile`, `redec_xref`,
-`redec_strings`, `redec_callers`, `redec_callees`. Loaded binaries are cached, so
-repeated queries are instant.
+`redec_strings`, `redec_callers`, `redec_callees`, `redec_imports`. Loaded binaries
+are cached, so repeated queries are instant.
+
+Register it with Claude Code:
+
+```
+claude mcp add -s user redec -- C:/path/to/redec/target/release/redec-mcp.exe
+```
+
+`scripts/ida_apply.py` applies an `export-ida` script to a database headlessly with
+idalib, for use with an IDA MCP server. Full walkthrough: [docs/claude-mcp.md](docs/claude-mcp.md).
 
 ## Dump a whole binary
 
