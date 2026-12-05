@@ -172,7 +172,9 @@ applies them before decompiling.
 
 ## Next to headless IDA and Ghidra
 
-Register redec beside the IDA and Ghidra headless MCP servers. Claude asks redec
+Register redec beside the IDA and Ghidra headless MCP servers
+([ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp) and
+[ghidra-headless-mcp](https://github.com/mrphrazer/ghidra-headless-mcp)). Claude asks redec
 where to look, then opens the binary in IDA (`idalib_open`) or Ghidra
 (`program_open`) and spends their time only on those addresses:
 
@@ -257,6 +259,21 @@ redec-gui [binary] [function address or name] [--view pseudo|disasm|cfg] [--name
 
 ## Credits
 
+### Headless IDA and Ghidra
+
+The way redec is used, beside headless IDA and Ghidra, depends on these two
+servers:
+
+- **[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp)** by Duncan Ogilvie
+  (mrexodia), can1357, and contributors (MIT). Its `idalib-mcp` server runs IDA
+  headless through idalib, with Hex-Rays decompiles, types, renames, and xrefs over
+  MCP.
+- **[ghidra-headless-mcp](https://github.com/mrphrazer/ghidra-headless-mcp)** by
+  Tim Blazytko (mrphrazer), GPL-2.0. Headless Ghidra over MCP through PyGhidra:
+  program sessions, decompiles, types, and scripts.
+
+### Libraries
+
 redec stands on these projects:
 
 - **[iced-x86](https://github.com/icedland/iced)** (MIT): the x86/x64 decoder
@@ -276,14 +293,11 @@ redec stands on these projects:
   **[winresource](https://github.com/BenjaminRi/winresource)** (MIT): the CLI,
   JSON, errors, file dialogs, and the exe icon.
 
-redec works alongside, and is measured against:
+### Reference decompilers
 
 - **[Ghidra](https://github.com/NationalSecurityAgency/ghidra)** (NSA, Apache-2.0)
-  and **[IDA Pro](https://hex-rays.com/ida-pro)** with Hex-Rays: the reference
-  decompilers and the export targets.
-- **[ghidra-headless-mcp](https://github.com/mrphrazer/ghidra-headless-mcp)** by
-  mrphrazer and **[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp)** by
-  mrexodia and contributors: the headless MCP servers redec hands off to.
+  and **[IDA Pro](https://hex-rays.com/ida-pro)** with Hex-Rays and idalib: what
+  redec is measured against and works beside.
 
 ## License
 

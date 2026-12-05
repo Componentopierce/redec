@@ -191,7 +191,12 @@ there, or close the session (or reconnect via `/mcp`) before rebuilding.
 
 ## Using redec with Ghidra and IDA headless MCP
 
-Run all three as MCP servers and Claude can use each for what it does best:
+Run all three as MCP servers and Claude can use each for what it does best. The
+headless IDA server is [ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp) by
+Duncan Ogilvie (mrexodia), can1357, and contributors, whose `idalib-mcp` runs IDA
+through idalib with no window. The headless Ghidra server is
+[ghidra-headless-mcp](https://github.com/mrphrazer/ghidra-headless-mcp) by Tim
+Blazytko (mrphrazer), built on PyGhidra.
 
 | Job | Use |
 |---|---|
@@ -212,8 +217,19 @@ Example registration (paths are yours):
 ```powershell
 claude mcp add -s user redec -- C:/path/to/redec/target/release/redec-mcp.exe
 claude mcp add -s user ghidra-headless-mcp -- C:/path/to/ghidra-headless-mcp/.venv/Scripts/python.exe C:/path/to/ghidra-headless-mcp/ghidra_headless_mcp.py
-claude mcp add -s user ida-headless-mcp -- python C:/path/to/ida-headless-mcp/ida_headless.py
+claude mcp add -s user ida-headless-mcp -- ida-pro-mcp --ida-rpc http://127.0.0.1:8745
 ```
+
+The IDA entry is ida-pro-mcp's stdio front end talking to its headless server. Install
+it with `pip install ida-pro-mcp` into the Python that has IDA 9's `idapro` package,
+and start the headless side before Claude connects:
+
+```powershell
+idalib-mcp --host 127.0.0.1 --port 8745
+```
+
+Opening a binary is then the `idalib_open` tool. A small launcher script that starts
+`idalib-mcp` when it is not running and then runs `ida-pro-mcp` saves the manual step.
 
 The Ghidra server needs `GHIDRA_INSTALL_DIR` (and `JAVA_HOME`) in its environment;
 add them with `-e NAME=value` on the `claude mcp add` line.
