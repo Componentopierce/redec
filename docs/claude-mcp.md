@@ -18,12 +18,14 @@ your way around a binary:
 - **Strings and imports**, with the code that uses them.
 
 It does this for *every* function in parallel, so a whole binary takes seconds
-rather than the minutes or hours a full Ghidra or IDA analysis takes.
+rather than the minutes or hours a full Ghidra or IDA analysis takes. Results on
+game binaries (Halo 3, Path of Exile 2, Kingdom Come: Deliverance II, a Unity
+IL2CPP game) are in the [README](../README.md#game-binaries).
 
 ## Why it helps
 
-Most reverse-engineering time goes into finding *where* to look. redec makes that
-part nearly free:
+Most reverse-engineering time goes into finding where to look. redec makes that
+part fast:
 
 - **Triage in seconds.** Load an 8 MB DLL and get every function, string, import,
   and xref in under a quarter of a second. Ask "which function uses this string,
@@ -150,6 +152,16 @@ just ask in plain language:
 
 Claude will chain `redec_strings` → `redec_xref` → `redec_decompile` → `redec_callers`
 on its own.
+
+### Which model
+
+| Work | Model | Model ID |
+|---|---|---|
+| Everyday triage, xrefs, reading decompiled functions | Claude Opus 5.5 or Claude Fable 5.2 | `claude-opus-5-5`, `claude-fable-5-2` |
+| Hard dumps: large, packed, or IL2CPP binaries, long investigations | Claude Opus 4.7 | `claude-opus-4-7` |
+
+Switch with `/model` inside Claude Code, or start a session with
+`claude --model claude-opus-4-7`.
 
 ### Claude Desktop
 

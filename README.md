@@ -5,47 +5,86 @@
   </picture>
 </p>
 
-# redec
+redec decompiles x86 and x64 Windows binaries to pseudo-C, every function at once,
+in seconds. It is written from scratch in Rust and runs as a CLI, a headless MCP
+server for Claude, or a desktop GUI.
 
-A fast, multithreaded decompiler engine written from scratch in Rust. It loads PE
-binaries, discovers functions, builds control-flow graphs, lifts x86/x64 to an IR,
-recovers structure (`if`/`else`, `while`/`do-while`), resolves strings and call
-targets, and emits readable pseudo-C — from a CLI, a headless MCP server, or a GUI.
+It loads a PE file, finds its functions, builds control-flow graphs, lifts the
+machine code to an IR, recovers `if`/`else` and loops, resolves strings and call
+targets, infers scalar types and x64 parameters, and prints readable C. It also
+exports its function list, names, and prototypes to Ghidra and IDA.
 
-Built to be *extremely* fast: it decompiles a whole binary in parallel.
+Using it with Claude, Ghidra, or IDA? [docs/claude-mcp.md](docs/claude-mcp.md)
+covers what it is for, how MCP works, which Claude model to use, setup for Claude
+Code and Claude Desktop, and the handoff to the Ghidra and IDA headless MCP servers.
 
-**Using it with Claude, Ghidra, or IDA?** See [docs/claude-mcp.md](docs/claude-mcp.md):
-what it is for, how MCP works, setup for Claude Code and Claude Desktop, and
-step-by-step handoff to the Ghidra and IDA headless MCP servers.
+## Speed
 
-## Performance
+Full decompile to pseudo-C of every function in the binary, in parallel, on 16
+cores, release build.
 
-Measured on a 16-core machine, release build (full decompile to pseudo-C of
-*every* function, in parallel):
-
-| Binary | Size | Functions | redec | Ghidra (same binary) |
+| Binary | Size | Functions | redec | Ghidra or IDA, same binary |
 |---|---|---|---|---|
-| `halo3.dll` | 10.6 MB | 23,805 | **1.1 s (21,000 fns/s)** | ~2 min (171 fns/s) |
-| Reclaimer client | 46 MB | 88,932 | **5.9 s (15,000 fns/s)** | ~7 hours |
-| `msedge.dll` (Chromium) | 368 MB | 1,661,840 | **51 s (32,000 fns/s)** | days |
+| `halo3.dll` | 10.6 MB | 23,805 | 1.1 s (21,000 fns/s) | Ghidra about 2 min (171 fns/s) |
+| Reclaimer client (Rust) | 46 MB | 88,932 | 5.9 s (15,000 fns/s) | Ghidra about 7 hours |
+| `shell32.dll` | 8 MB | 23,875 | 2.7 s (8,905 fns/s) | IDA 9: 121.5 s analysis, Hex-Rays 25 fns/s |
+| `msedge.dll` (Chromium) | 368 MB | 1,661,840 | 51 s (32,000 fns/s) | not run |
 
-Load + full analysis (strings + xref sweep + function discovery) of the 368 MB,
-1.66M-function `msedge.dll` takes **2.5 seconds**. The cross-reference sweep runs at
-~120M instructions/sec.
+The first, second, and last rows were measured 2026-11-22; `shell32.dll` on
+2026-12-04. Loading and analyzing the 368 MB `msedge.dll` (strings, xref sweep,
+function discovery) takes 2.5 s, and the cross-reference sweep runs at about 120M
+instructions/s.
 
-A second run on 2026-12-04 (16 threads, Windows 11): `shell32.dll` (8 MB, 23,875
-functions) loads in 0.16 s and fully decompiles in 2.7 s; IDA 9 took 121.5 s to
-analyze the same file and Hex-Rays ran at 25 functions/s. `msedge.dll`
-158.0.4370.45 (368 MB) found 907,859 functions and decompiled in 152 s. Details
-in [docs/claude-mcp.md](docs/claude-mcp.md#speed).
+A rerun on 2026-12-04 against a newer Edge build (158.0.4370.45) found 907,859
+functions and decompiled them in 152 s. The gap from the earlier run is not
+explained yet. Details in [docs/claude-mcp.md](docs/claude-mcp.md#speed).
+
+## Game binaries
+
+redec is the first pass on new game dumps: strings, imports, constants, and xrefs
+narrow a 100,000-function binary to a handful of candidates before IDA or Ghidra
+finishes loading. Results from 2026-11-22 to 2026-11-23, 16 cores:
+
+| Game binary | Build | Size | Functions | Result |
+|---|---|---|---|---|
+| Halo 3, `halo3.dll` | MSVC C++ | 10.6 MB | 23,805 | full decompile 1.1 s |
+| Path of Exile 2, `PathOfExile.exe` | MSVC C++ | 74.8 MB | 158,859 | full decompile 8.5 s (18,595 fns/s), 377 MB of C; IDA's cold analysis takes 12 to 16 min |
+| Kingdom Come: Deliverance II, `WHGame.dll` | CryEngine, PGO | 85 MB | 307,574 | load and analysis 0.42 s, full decompile 44.9 s (6,853 fns/s), 469 MB of C |
+| KCD2 multiplayer mod DLL | MinGW GCC | 13.9 MB | 18,056 | full decompile 8.4 s; `bindiff` of two builds showed the sync core unchanged and only the actor loader grown |
+| Rob Run, `GameAssembly.dll` | Unity IL2CPP | 141 MB | 401,015 | full decompile in about 6 min (1,100 to 1,300 fns/s) |
+| Dirt Town | | | 25,972 | `redec dump` to disk in about 1 min |
+
+What the runs showed:
+
+- **Speed depends on function shape, not size.** Native C++ decompiles at 18,000
+  to 21,000 functions/s, CryEngine at about 6,800, and IL2CPP at about 1,100. IL2CPP
+  code is full of GC write-barrier calls and null and bounds checks that split each
+  function into many tiny blocks. A native C++ run in the same session still hit
+  18,600 functions/s, so the slowdown is the code, not contention.
+- **Writing to disk dominates big dumps.** KCD2 decompiled in 46 s, but writing
+  307,000 per-function files took 7.4 min. Use `decomp-all` without `--out` to
+  measure, and `dump` when you want the files.
+- **Strings land inside calls.** Assert messages and source paths resolve into the
+  call arguments, as in `sub_180621545("0 == dspsBlockSize % 2", "..\\src\\pl2_encode_subroutine.c", 0x6f6)`,
+  which names functions by what they check.
+- **Custom code sections are found by flag, not name.** The IL2CPP build keeps its
+  code in a section called `il2cpp`; redec treats any executable section as code.
+
+## Which Claude model
+
+For everyday work with the redec MCP server (triage, xrefs, reading decompiled
+functions), use **Claude Opus 5.5** or **Claude Fable 5.2**. For hard dumps (large,
+packed, or IL2CPP binaries, long investigations across thousands of functions),
+use **Claude Opus 4.7**. In Claude Code, pick the model with `/model` or start with
+`claude --model claude-opus-4-7`.
 
 ## Workspace
 
-- **`redec-core`** — the engine (loader, disassembly, CFG, IR lifter, dataflow,
-  dominator analysis, structuring, string/name resolution, xref index).
-- **`redec` (redec-cli)** — command-line front-end.
-- **`redec-mcp`** — headless Model Context Protocol server (stdio JSON-RPC).
-- **`redec-gui`** — iced-rs desktop app.
+- **`redec-core`**: the engine (loader, disassembly, CFG, IR lifter, dataflow,
+  dominator analysis, structuring, string and name resolution, xref index).
+- **`redec` (redec-cli)**: command-line front end.
+- **`redec-mcp`**: headless Model Context Protocol server (stdio JSON-RPC).
+- **`redec-gui`**: iced-rs desktop app.
 
 ## Build
 
@@ -164,4 +203,4 @@ and the return type, and emits a typed signature with local declarations.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
