@@ -34,9 +34,10 @@ part fast:
   disk with call/string indexes, so `rg` or an agent can search all of it at once.
 - **Diff patches.** `redec bindiff old.dll new.dll` lists identical, added, and
   removed functions, which is useful for re-finding offsets after a game update.
-- **Work next to IDA.** redec answers in a terminal or through Claude while the
-  binary stays open in IDA; its addresses match IDA's. Exporting its names into an
-  IDA or Ghidra database is there if you want it, but optional.
+- **Work next to headless IDA and Ghidra.** Claude asks redec where to look, then
+  hands those addresses to the IDA or Ghidra headless MCP server for the deep work.
+  Addresses match across all three. Exporting redec's names into an IDA or Ghidra
+  database is there if you want it, but optional.
 - **Give an agent a fast decompiler.** Over MCP, Claude can ask redec questions
   about a binary and get answers back instantly. A 2 minute analysis per question
   breaks the conversation; a 0.1 s answer does not.
@@ -201,7 +202,8 @@ Run all three as MCP servers and Claude can use each for what it does best:
 | Optional: bring redec's function list and names into a database | `redec export-*`, then the steps below |
 
 A typical session: *"Use redec to find the function that reads `config.ini` and
-its callers, then open the binary in IDA and decompile those with Hex-Rays."*
+its callers, then open the binary in the IDA headless MCP and decompile those with
+Hex-Rays."*
 redec narrows thousands of functions to a handful in a second; IDA spends its
 time only on those.
 
@@ -216,7 +218,7 @@ claude mcp add -s user ida-headless-mcp -- python C:/path/to/ida-headless-mcp/id
 The Ghidra server needs `GHIDRA_INSTALL_DIR` (and `JAVA_HOME`) in its environment;
 add them with `-e NAME=value` on the `claude mcp add` line.
 
-### Ghidra: apply redec's functions and names
+### Optional: apply redec's functions and names in Ghidra
 
 1. Export a Ghidra script:
 
@@ -238,7 +240,7 @@ The same script runs in Ghidra's Script Manager or with
 On `notepad.exe` with no Ghidra analysis, the script named all 453 functions
 (64 created, 0 failed).
 
-### IDA: apply redec's functions, names, and prototypes
+### Optional: apply redec's functions, names, and prototypes in IDA
 
 The IDA headless MCP has no tool for running a script unless its server is
 started with `--unsafe`, so apply the export with idalib first and open the
@@ -291,17 +293,15 @@ Short and direct works best. Templates:
 > With redec, find every function that uses the string `"config.ini"`, list their
 > callers, and decompile the two most likely loaders.
 
-**Narrow with redec, finish in IDA**
+**Narrow with redec, finish in headless IDA**
 
-> Narrow it down with redec. Then `redec export-ida-preload` the binary, apply it
-> with `scripts/ida_apply.py`, open the `.i64` in the IDA headless MCP, and give me
-> Hex-Rays output for the candidates with their parameters typed.
+> Narrow it down with redec. Then open `game.exe` in the IDA headless MCP and give
+> me Hex-Rays output for the candidates with their parameters typed.
 
-**Narrow with redec, finish in Ghidra**
+**Narrow with redec, finish in headless Ghidra**
 
-> Open `game.exe` in the Ghidra headless MCP, run redec's `export-ghidra` script
-> with `ghidra.script` (`write: true`), then decompile `sub_1400A2F10` and rename
-> what it calls.
+> Find the function with redec, then open `game.exe` in the Ghidra headless MCP,
+> decompile it, and rename what it calls.
 
 **Re-find an offset after a patch**
 

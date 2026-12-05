@@ -8,10 +8,11 @@
 redec decompiles x86 and x64 Windows binaries to pseudo-C, every function at once,
 in seconds. It is written from scratch in Rust and built to run headless:
 
-- **A helper next to IDA.** Ask redec what is slow or awkward to ask IDA (where a
-  string is used, who calls a function, every function as C to search) and get the
-  answer in seconds, then jump to that address in IDA. It never touches the IDA
-  database. Ghidra works the same way.
+- **A helper next to headless IDA and Ghidra.** redec answers the fast questions
+  (where a string is used, who calls a function, every function as C to search) in
+  seconds. The IDA and Ghidra headless MCP servers then take the addresses it finds
+  for Hex-Rays or Ghidra decompiles, types, and renames. redec never touches their
+  databases.
 - **A tool for Claude.** The MCP server lets Claude search, cross-reference, and
   decompile a binary without waiting on a full analysis.
 - **A CLI for scripts.** One command per question, plain text out, or the whole
@@ -169,10 +170,16 @@ and tab-separated indexes: `functions.tsv`, `calls.tsv`, `strings.tsv`,
 callees, and referenced strings. `--names` takes `address name` lines and
 applies them before decompiling.
 
-## Next to IDA
+## Next to headless IDA and Ghidra
 
-Keep the binary open in IDA and ask redec in a terminal, or let Claude ask it over
-MCP:
+Register redec beside the IDA and Ghidra headless MCP servers. Claude asks redec
+where to look, then opens the binary in IDA (`idalib_open`) or Ghidra
+(`program_open`) and spends their time only on those addresses:
+
+> Find what loads save files in `D:/dumps/game.exe` with redec, then decompile the
+> top candidates with the IDA headless MCP.
+
+The same questions from a terminal:
 
 ```
 redec strings game.exe --limit 1000000 | rg -i save   # where "save" is in the binary
@@ -181,9 +188,9 @@ redec callers game.exe 0x1405b2210     # who calls that function (use the functi
 redec decomp  game.exe 0x1405b2210     # what it does, as C
 ```
 
-Addresses are the same virtual addresses IDA shows (redec keeps the PE image base),
-so press G in IDA and paste. For questions across the whole binary, `redec dump`
-writes every function as C to disk for `rg`.
+Addresses are the same virtual addresses IDA and Ghidra use (redec keeps the PE
+image base), so they pass straight from redec to either server. For questions
+across the whole binary, `redec dump` writes every function as C to disk for `rg`.
 
 ## Pipeline
 
@@ -216,7 +223,7 @@ redec export-ida-preload game.exe --out redec_ida.py   # create and name every f
 python scripts/ida_apply.py game.exe redec_ida.py       # apply it; saves game.exe.i64
 ```
 
-Open the `.i64` in IDA or the IDA headless MCP (`idalib_open`). The preload script
+Open the `.i64` with the IDA headless MCP (`idalib_open`). The preload script
 leaves redec's prototypes off, since they slow analysis and change most Hex-Rays
 output; set `APPLY_PROTOTYPES = True` at its top to apply them. `redec export-ida`
 names functions and applies prototypes on a database IDA has already analyzed;
