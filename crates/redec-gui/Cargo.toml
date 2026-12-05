@@ -1,0 +1,17 @@
+[package]
+name = "redec-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "redec-gui"
+path = "src/main.rs"
+
+[dependencies]
+redec-core = { path = "../redec-core" }
+iced = { version = "0.14", features = ["canvas"] }
+rfd = "0.15"
+
+[dev-dependencies]
+iced_test = "0.14"

@@ -1,0 +1,20 @@
+[package]
+name = "redec-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+object.workspace = true
+iced-x86.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+capstone = { version = "0.12", optional = true }
+
+[features]
+default = []
+# Optional Capstone disassembler backend (requires a C toolchain + cmake to build libcapstone).
+capstone = ["dep:capstone"]
