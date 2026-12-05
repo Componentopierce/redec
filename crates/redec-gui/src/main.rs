@@ -47,9 +47,19 @@ fn main() -> iced::Result {
         .theme(app_theme)
         .subscription(App::subscription)
         .default_font(theme::UI)
-        .window_size(Size::new(1500.0, 920.0))
+        .window(window::Settings {
+            size: Size::new(1500.0, 920.0),
+            icon: window_icon(),
+            ..window::Settings::default()
+        })
         .antialiasing(true)
         .run()
+}
+
+/// Title-bar / taskbar icon: 64x64 RGBA rendered from `assets/favicon.svg`.
+fn window_icon() -> Option<window::Icon> {
+    const RGBA: &[u8] = include_bytes!("../assets/window-icon-64.rgba");
+    window::icon::from_rgba(RGBA.to_vec(), 64, 64).ok()
 }
 
 /// `redec-gui [binary] [function address or name] [--view pseudo|disasm|cfg] [--names file]`

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="redec">
+  <title>redec</title>
+  <!-- small-size cut of logo.svg: full-bleed tile, heavier braces, single entry block -->
+  <rect width="32" height="32" rx="7" fill="#14161c"/>
+  <g fill="none" stroke="#e8e6e3" stroke-width="3.5">
+    <path d="M12.5 6H11L8 9V13L5 16L8 19V23L11 26H12.5"/>
+    <path d="M19.5 6H21L24 9V13L27 16L24 19V23L21 26H19.5"/>
+  </g>
+  <path d="M16 9.5L22.5 16L16 22.5L9.5 16Z" fill="#f26b1d"/>
+</svg>
