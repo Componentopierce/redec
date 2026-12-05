@@ -8,9 +8,10 @@
 redec decompiles x86 and x64 Windows binaries to pseudo-C, every function at once,
 in seconds. It is written from scratch in Rust and built to run headless:
 
-- **A first pass for IDA.** Find where to look in seconds, then load redec's
-  functions, names, and prototypes into an IDA database and do the deep work there.
-  Ghidra works the same way.
+- **A helper next to IDA.** Ask redec what is slow or awkward to ask IDA (where a
+  string is used, who calls a function, every function as C to search) and get the
+  answer in seconds, then jump to that address in IDA. It never touches the IDA
+  database. Ghidra works the same way.
 - **A tool for Claude.** The MCP server lets Claude search, cross-reference, and
   decompile a binary without waiting on a full analysis.
 - **A CLI for scripts.** One command per question, plain text out, or the whole
@@ -26,7 +27,7 @@ exports its function list, names, and prototypes to Ghidra and IDA.
 Using it with Claude, Ghidra, or IDA? [docs/claude-mcp.md](docs/claude-mcp.md)
 covers what it is for, how MCP works, which Claude model to use, setup for Claude
 Code and Claude Desktop, the handoff to the Ghidra and IDA headless MCP servers,
-prompts that work, and how to make redec Claude's default first pass.
+prompts that work, and how to make redec Claude's default helper next to IDA and Ghidra.
 
 ## Speed
 
@@ -51,9 +52,9 @@ explained yet. Details in [docs/claude-mcp.md](docs/claude-mcp.md#speed).
 
 ## Game binaries
 
-redec is the first pass on new game dumps: strings, imports, constants, and xrefs
-narrow a 100,000-function binary to a handful of candidates before IDA or Ghidra
-finishes loading. Results from 2026-11-22 to 2026-11-23, 16 cores:
+On new game dumps, redec answers the first questions: strings, imports, constants,
+and xrefs narrow a 100,000-function binary to a handful of candidates before IDA or
+Ghidra finishes loading. Results from 2026-11-22 to 2026-11-23, 16 cores:
 
 | Game binary | Build | Size | Functions | Result |
 |---|---|---|---|---|
@@ -168,21 +169,21 @@ and tab-separated indexes: `functions.tsv`, `calls.tsv`, `strings.tsv`,
 callees, and referenced strings. `--names` takes `address name` lines and
 applies them before decompiling.
 
-## Helper for IDA
+## Next to IDA
 
-Load redec's results into an IDA database (IDA 9 with idalib), headless:
+Keep the binary open in IDA and ask redec in a terminal, or let Claude ask it over
+MCP:
 
 ```
-redec export-ida-preload game.exe --out redec_ida.py   # create and name every function
-python scripts/ida_apply.py game.exe redec_ida.py       # apply it; saves game.exe.i64
+redec strings game.exe --limit 1000000 | rg -i save   # where "save" is in the binary
+redec xref    game.exe 0x1412a3f40     # code that references it, and the function it is in
+redec callers game.exe 0x1405b2210     # who calls that function (use the function's address)
+redec decomp  game.exe 0x1405b2210     # what it does, as C
 ```
 
-Open the `.i64` in IDA or the IDA headless MCP (`idalib_open`). The preload script
-leaves redec's prototypes off, since they slow analysis and change most Hex-Rays
-output; set `APPLY_PROTOTYPES = True` at its top to apply them. `redec export-ida`
-names functions and applies prototypes on a database IDA has already analyzed;
-run it with File > Script file or the same `ida_apply.py`. Walkthrough, timings, and the Ghidra version:
-[docs/claude-mcp.md](docs/claude-mcp.md#using-redec-with-ghidra-and-ida-headless-mcp).
+Addresses are the same virtual addresses IDA shows (redec keeps the PE image base),
+so press G in IDA and paste. For questions across the whole binary, `redec dump`
+writes every function as C to disk for `rg`.
 
 ## Pipeline
 
@@ -204,6 +205,23 @@ and the return type, and emits a typed signature with local declarations.
   reconstruction.
 - Call-argument arity is heuristic (x64 integer convention registers).
 - The Capstone backend is behind a feature flag; iced-x86 is the default.
+
+## Exporting to IDA or Ghidra (optional)
+
+Not needed for the usual workflow. If you do want redec's function list and names
+inside an IDA database (IDA 9 with idalib), headless:
+
+```
+redec export-ida-preload game.exe --out redec_ida.py   # create and name every function
+python scripts/ida_apply.py game.exe redec_ida.py       # apply it; saves game.exe.i64
+```
+
+Open the `.i64` in IDA or the IDA headless MCP (`idalib_open`). The preload script
+leaves redec's prototypes off, since they slow analysis and change most Hex-Rays
+output; set `APPLY_PROTOTYPES = True` at its top to apply them. `redec export-ida`
+names functions and applies prototypes on a database IDA has already analyzed;
+run it with File > Script file or the same `ida_apply.py`. Walkthrough, timings, and the Ghidra version:
+[docs/claude-mcp.md](docs/claude-mcp.md#using-redec-with-ghidra-and-ida-headless-mcp).
 
 ## GUI (optional)
 

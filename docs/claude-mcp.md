@@ -34,15 +34,16 @@ part fast:
   disk with call/string indexes, so `rg` or an agent can search all of it at once.
 - **Diff patches.** `redec bindiff old.dll new.dll` lists identical, added, and
   removed functions, which is useful for re-finding offsets after a game update.
-- **Feed the heavy tools.** Export redec's function list, names, and prototypes
-  straight into a Ghidra or IDA database, then do the deep work there.
+- **Work next to IDA.** redec answers in a terminal or through Claude while the
+  binary stays open in IDA; its addresses match IDA's. Exporting its names into an
+  IDA or Ghidra database is there if you want it, but optional.
 - **Give an agent a fast decompiler.** Over MCP, Claude can ask redec questions
   about a binary and get answers back instantly. A 2 minute analysis per question
   breaks the conversation; a 0.1 s answer does not.
 
 redec does not replace Ghidra or IDA. Their decompilers produce better output, and
 they have struct recovery, debuggers, and years of heuristics. redec is the fast
-first pass and the search index; they are the workbench.
+search index you query next to them; they are the workbench.
 
 ## How MCP works
 
@@ -197,7 +198,7 @@ Run all three as MCP servers and Claude can use each for what it does best:
 | Decompile many functions quickly to read or search | **redec** (`redec_decompile`, `redec dump`) |
 | High-quality decompile of the functions that matter | **IDA** (Hex-Rays) or **Ghidra** |
 | Struct/type recovery, renaming, retyping, saved databases | **IDA** or **Ghidra** |
-| Bring redec's function list and prototypes into a database | `redec export-*`, then the steps below |
+| Optional: bring redec's function list and names into a database | `redec export-*`, then the steps below |
 
 A typical session: *"Use redec to find the function that reads `config.ini` and
 its callers, then open the binary in IDA and decompile those with Hex-Rays."*
@@ -316,19 +317,20 @@ Short and direct works best. Templates:
 ## Making redec the default
 
 Claude follows `CLAUDE.md`. Add this to `~/.claude/CLAUDE.md` (every project) or a
-project's own `CLAUDE.md`, and Claude reaches for redec first and the headless
-IDA and Ghidra servers for the deep work, without being told each time:
+project's own `CLAUDE.md`, and Claude asks redec first and uses the headless IDA
+and Ghidra servers for the deep work, without being told each time:
 
 ```markdown
 ## Reverse engineering tools
 
-- First pass on any new binary or dump: the redec MCP (`redec_*` tools) or the
-  `redec` CLI. Start with info, imports, strings, then xref, callers/callees, and
+- Default tool for questions about a binary or dump: the redec MCP (`redec_*`
+  tools) or the `redec` CLI. Start with info, imports, strings, then xref, callers/callees, and
   decompile. It loads in seconds, so do not wait on an IDA or Ghidra analysis to
   find where to look.
 - Deep work on what redec narrows down: ida-headless-mcp (Hex-Rays, types,
   renames) or ghidra-headless-mcp.
-- Carry redec's results into a database: `redec export-ida-preload` plus
+- redec works next to IDA and Ghidra, not as a pass into their databases. Only
+  when asked, export to them: `redec export-ida-preload` plus
   `scripts/ida_apply.py` for IDA, `redec export-ghidra` plus `ghidra.script`
   (`write: true`) for Ghidra.
 - Work headless. No computer use for reverse engineering.
