@@ -6,8 +6,17 @@
 </p>
 
 redec decompiles x86 and x64 Windows binaries to pseudo-C, every function at once,
-in seconds. It is written from scratch in Rust and runs as a CLI, a headless MCP
-server for Claude, or a desktop GUI.
+in seconds. It is written from scratch in Rust and built to run headless:
+
+- **A first pass for IDA.** Find where to look in seconds, then load redec's
+  functions, names, and prototypes into an IDA database and do the deep work there.
+  Ghidra works the same way.
+- **A tool for Claude.** The MCP server lets Claude search, cross-reference, and
+  decompile a binary without waiting on a full analysis.
+- **A CLI for scripts.** One command per question, plain text out, or the whole
+  binary dumped to disk for `rg`.
+
+A small desktop GUI is included too, but it is optional.
 
 It loads a PE file, finds its functions, builds control-flow graphs, lifts the
 machine code to an IR, recovers `if`/`else` and loops, resolves strings and call
@@ -85,7 +94,7 @@ use **Claude Opus 4.7**. In Claude Code, pick the model with `/model` or start w
   dominator analysis, structuring, string and name resolution, xref index).
 - **`redec` (redec-cli)**: command-line front end.
 - **`redec-mcp`**: headless Model Context Protocol server (stdio JSON-RPC).
-- **`redec-gui`**: iced-rs desktop app.
+- **`redec-gui`**: optional iced-rs desktop app.
 
 ## Build
 
@@ -95,7 +104,8 @@ Requires a recent stable Rust toolchain.
 cargo build --release
 ```
 
-Binaries land in `target/release/` (`redec`, `redec-mcp`, `redec-gui`).
+Binaries land in `target/release/` (`redec`, `redec-mcp`, `redec-gui`). For headless
+use only, `cargo build --release -p redec-cli -p redec-mcp` skips the GUI.
 
 The optional Capstone disassembler backend is behind a feature flag:
 
@@ -123,7 +133,7 @@ redec decomp-all <binary> [--out d] # decompile every function in parallel
 redec bindiff <a> <b>               # diff two binaries (identical/added/removed)
 redec export-headers <bin> --out f  # C header of recovered prototypes (IDA-parseable)
 redec export-ida <bin> --out f.py   # IDAPython: name functions + apply prototypes
-redec export-ida-preload <bin> --out f.py  # IDAPython for a cold database: create + name + type
+redec export-ida-preload <bin> --out f.py  # IDAPython for a cold database: create + name
 redec export-ghidra <bin> --out f.py# Ghidra Python: create + name functions
 ```
 
@@ -158,28 +168,21 @@ and tab-separated indexes: `functions.tsv`, `calls.tsv`, `strings.tsv`,
 callees, and referenced strings. `--names` takes `address name` lines and
 applies them before decompiling.
 
-## GUI
+## Helper for IDA
+
+Load redec's results into an IDA database (IDA 9 with idalib), headless:
 
 ```
-redec-gui [binary] [function address or name] [--view pseudo|disasm|cfg] [--names names.txt]
+redec export-ida-preload game.exe --out redec_ida.py   # create and name every function
+python scripts/ida_apply.py game.exe redec_ida.py       # apply it; saves game.exe.i64
 ```
 
-`--names` takes the same `address name` file as `redec dump`.
-
-- Left: Functions, Strings, and Imports lists. Every row is reachable (the lists
-  are virtualized) and the filter matches names and addresses. Enter opens the
-  first hit.
-- Right: highlighted pseudo-C, disassembly, or a CFG. Function names in the code
-  are clickable. Strings and imports open a page of their references.
-- CFG: drag to pan, wheel to zoom, right-click to fit. Edges are colored by
-  taken, fallthrough, and jump.
-- Back and forward history (Alt+Left/Right or the mouse side buttons), Ctrl+F
-  for the filter, Ctrl+1/2/3 for the view, Copy for the current text.
-- Open with the file dialog, a pasted path, or by dropping a file on the window.
-- Loading and rendering run off the UI thread. Rendered views stay in memory, so
-  going back to one is instant.
-
-`cargo test -p redec-gui` runs headless UI tests against the real view.
+Open the `.i64` in IDA or the IDA headless MCP (`idalib_open`). The preload script
+leaves redec's prototypes off, since they slow analysis and change most Hex-Rays
+output; set `APPLY_PROTOTYPES = True` at its top to apply them. `redec export-ida`
+names functions and applies prototypes on a database IDA has already analyzed;
+run it with File > Script file or the same `ida_apply.py`. Walkthrough, timings, and the Ghidra version:
+[docs/claude-mcp.md](docs/claude-mcp.md#using-redec-with-ghidra-and-ida-headless-mcp).
 
 ## Pipeline
 
@@ -201,6 +204,31 @@ and the return type, and emits a typed signature with local declarations.
   reconstruction.
 - Call-argument arity is heuristic (x64 integer convention registers).
 - The Capstone backend is behind a feature flag; iced-x86 is the default.
+
+## GUI (optional)
+
+Included for browsing a binary by hand. redec is mostly used headless.
+
+```
+redec-gui [binary] [function address or name] [--view pseudo|disasm|cfg] [--names names.txt]
+```
+
+`--names` takes the same `address name` file as `redec dump`.
+
+- Left: Functions, Strings, and Imports lists. Every row is reachable (the lists
+  are virtualized) and the filter matches names and addresses. Enter opens the
+  first hit.
+- Right: highlighted pseudo-C, disassembly, or a CFG. Function names in the code
+  are clickable. Strings and imports open a page of their references.
+- CFG: drag to pan, wheel to zoom, right-click to fit. Edges are colored by
+  taken, fallthrough, and jump.
+- Back and forward history (Alt+Left/Right or the mouse side buttons), Ctrl+F
+  for the filter, Ctrl+1/2/3 for the view, Copy for the current text.
+- Open with the file dialog, a pasted path, or by dropping a file on the window.
+- Loading and rendering run off the UI thread. Rendered views stay in memory, so
+  going back to one is instant.
+
+`cargo test -p redec-gui` runs headless UI tests against the real view.
 
 ## Credits
 

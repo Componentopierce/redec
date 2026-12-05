@@ -260,7 +260,8 @@ resulting database:
    saves `game.exe.i64` beside it.
 
 3. In Claude, `idalib_open` the `.i64` with `run_auto_analysis: false`.
-   Hex-Rays output now uses redec's prototypes.
+   With `export-ida`, Hex-Rays output now uses redec's prototypes (the preload
+   script leaves them off unless you set `APPLY_PROTOTYPES = True`).
 
 In the GUI, the same script runs from File → Script file (Alt+F7).
 
