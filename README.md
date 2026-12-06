@@ -101,8 +101,8 @@ work using 57 to 87% of the CPU. The files were only read, never run.
 | Binary | Size | Exception-table functions | redec functions | redec full decompile | fast-decomp full decompile |
 |---|---|---|---|---|---|
 | `Skate.exe` | 163 MB | 321,013 | 467,175 | 46.3 s, 902 MB of C | not run |
-| Modern Warfare (2019) memory dump | 553 MB | 66,084 | 122,688 | 46.7 s, 620 MB of C | 102 s, 1,014,905 functions |
-| Call of Duty memory dump (2022) | 331 MB | 108,335 | 172,573 | 65.9 s, 1.05 GB of C | 58 s, 1,406,692 functions |
+| Modern Warfare (2019) memory dump | 553 MB | 66,083 | 122,688 | 46.7 s, 620 MB of C | 102 s, 1,014,905 functions |
+| Call of Duty memory dump (2022) | 331 MB | 108,334 | 172,573 | 65.9 s, 1.05 GB of C | 58 s, 1,406,692 functions |
 
 What redec does on them:
 
