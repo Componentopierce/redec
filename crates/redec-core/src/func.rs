@@ -24,6 +24,9 @@ pub enum FuncSource {
     Symbol,
     Entry,
     CallTarget,
+    /// Address taken in data (vtables, function tables) or by a RIP-relative
+    /// reference in code, outside every .pdata range.
+    DataRef,
 }
 
 impl Function {
@@ -53,6 +56,15 @@ impl Function {
 /// the symbol table, the entry point, and (optionally) direct call targets.
 /// Chained .pdata entries are tails of their root function, not functions.
 pub fn discover(bin: &Binary, call_targets: Option<&[u64]>) -> Vec<Function> {
+    discover_with(bin, call_targets, None)
+}
+
+/// [`discover`] plus code addresses taken as data (see [`code_pointer_targets`]).
+pub fn discover_with(
+    bin: &Binary,
+    call_targets: Option<&[u64]>,
+    data_targets: Option<&[u64]>,
+) -> Vec<Function> {
     let mut fns: BTreeMap<u64, Function> = BTreeMap::new();
     let is_tail = |va: u64| bin.chunk_roots.contains_key(&va);
     let new_fn = |va, end, name, source| Function {
@@ -105,6 +117,17 @@ pub fn discover(bin: &Binary, call_targets: Option<&[u64]>) -> Vec<Function> {
         }
     }
 
+    // 5. Code addresses taken as data: leaf virtual methods and callbacks that
+    //    have no unwind data and are never called directly.
+    if let Some(targets) = data_targets {
+        for &t in targets {
+            if !is_tail(t) {
+                fns.entry(t)
+                    .or_insert_with(|| new_fn(t, 0, None, FuncSource::DataRef));
+            }
+        }
+    }
+
     // Fill unknown ends from the next function or chunk start in the section.
     let mut bounds: BTreeSet<u64> = fns.keys().copied().collect();
     bounds.extend(bin.pdata.iter().map(|&(s, _)| s));
@@ -139,4 +162,73 @@ pub fn discover(bin: &Binary, call_targets: Option<&[u64]>) -> Vec<Function> {
     }
 
     fns.into_values().collect()
+}
+
+/// Function starts known only by their address: pointer-sized values in data
+/// sections (vtables, function tables) and RIP-relative references from code
+/// (`lea rcx, [callback]`) that land in executable code.
+///
+/// A target strictly inside a .pdata range is the middle of a function, not a
+/// start, so it is dropped; leaf functions have no .pdata entry and sit outside
+/// every range. Targets on int3 padding or zero bytes are dropped too.
+pub fn code_pointer_targets(bin: &Binary, xref: &crate::xref::XrefIndex) -> Vec<u64> {
+    use iced_x86::{Code, Decoder, DecoderOptions};
+    use rayon::prelude::*;
+
+    let exec: Vec<(u64, u64)> = bin
+        .text_sections()
+        .map(|s| (s.va, s.va + s.data.len() as u64))
+        .collect();
+    let in_exec = |v: u64| exec.iter().any(|&(lo, hi)| v >= lo && v < hi);
+
+    // Every .pdata range, chained tails included, sorted by start.
+    let pdata = &bin.pdata;
+    let inside_pdata = |v: u64| {
+        let i = pdata.partition_point(|&(s, _)| s <= v);
+        i > 0 && v != pdata[i - 1].0 && v < pdata[i - 1].1
+    };
+
+    let width = (bin.arch.bitness() / 8) as usize;
+    let mut cand: Vec<u64> = bin
+        .sections
+        .iter()
+        .filter(|s| !s.executable)
+        .flat_map(|s| s.data.chunks_exact(width))
+        .collect::<Vec<_>>()
+        .par_iter()
+        .filter_map(|c| {
+            let v = if width == 8 {
+                u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])
+            } else {
+                u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as u64
+            };
+            in_exec(v).then_some(v)
+        })
+        .collect();
+
+    // RIP-relative references from code into code.
+    for (d, k) in xref.dst.iter().zip(&xref.kind) {
+        if *k == 0 && in_exec(*d) {
+            cand.push(*d);
+        }
+    }
+
+    cand.par_sort_unstable();
+    cand.dedup();
+    let bitness = bin.arch.bitness();
+    cand.into_par_iter()
+        .filter(|&v| {
+            if inside_pdata(v) {
+                return false;
+            }
+            let Some(bytes) = bin.bytes_at(v, 16) else {
+                return false;
+            };
+            if bytes.is_empty() || bytes[0] == 0xCC || bytes.starts_with(&[0, 0]) {
+                return false;
+            }
+            let mut dec = Decoder::with_ip(bitness, bytes, v, DecoderOptions::NONE);
+            dec.decode().code() != Code::INVALID
+        })
+        .collect()
 }

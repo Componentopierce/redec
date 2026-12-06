@@ -31,7 +31,8 @@ impl Program {
         let bin = Binary::load(p).with_context(|| format!("loading {}", p.display()))?;
         let strings = StringTable::build(&bin);
         let xref = XrefIndex::build(&bin);
-        let funcs = func::discover(&bin, Some(&xref.call_targets()));
+        let data_targets = func::code_pointer_targets(&bin, &xref);
+        let funcs = func::discover_with(&bin, Some(&xref.call_targets()), Some(&data_targets));
 
         let mut names = HashMap::new();
         for sym in &bin.symbols {
