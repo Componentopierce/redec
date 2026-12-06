@@ -6,12 +6,12 @@
 </p>
 
 <p align="center">
-  <a href="media/redec-demo.mp4"><img alt="redec demo video, 66 seconds" src="media/redec-demo.png" width="760"></a>
+  <img alt="redec demo: a 31 MB game and Epic's UE 5.6 binary decompiled whole, a UE class layout read with no game running, and Claude driving redec over MCP" src="media/redec-demo.gif" width="860">
 </p>
 <p align="center"><sub>
-  66 s demo, MP4 (click to download): a 31 MB game and Epic's UE 5.6 binary decompiled whole, a UE class layout
-  read with no game running, and a fresh Claude session driving redec over MCP. Real runs from
-  2026-12-06; the sped-up parts say so on screen.
+  A 31 MB game and Epic's UE 5.6 binary decompiled whole, a UE class layout read with no
+  game running, and a fresh Claude session driving redec over MCP. Real runs from 2026-12-06;
+  the sped-up parts say so on screen. 66 s, also as an <a href="media/redec-demo.mp4">MP4</a>.
 </sub></p>
 
 redec decompiles x86 and x64 Windows binaries to pseudo-C, every function at once,
