@@ -95,6 +95,20 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Unreal Engine 5.3+ reflection read from the file: classes, structs, property
+    /// offsets, native function names. No game process needed.
+    Ue {
+        binary: PathBuf,
+        /// Print the classes and structs whose name contains this text.
+        #[arg(long)]
+        class: Option<String>,
+        /// Write every class and struct as a C++-like SDK header.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Write everything as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -115,6 +129,7 @@ fn main() -> Result<()> {
         Cmd::Decomp { binary, target } => pseudo(&binary, &target, true),
         Cmd::Strings { binary, limit } => strings(&binary, limit),
         Cmd::Imports { binary } => imports(&binary),
+        Cmd::Ue { binary, class, out, json } => ue(&binary, class, out, json),
         Cmd::Constants { binary, value } => constants(&binary, &value),
         Cmd::Xref { binary, target } => xref(&binary, &target),
         Cmd::Callers { binary, target } => callers(&binary, &target),
@@ -214,7 +229,7 @@ fn disasm(binary: &PathBuf, target: &str) -> Result<()> {
     let f = p.find_function(va);
     let dis = redec_core::default_backend(p.bin.arch);
     let graph = cfg::build(&p.bin, dis.as_ref(), &f);
-    println!("; {} @ {:#x}  ({} blocks)", f.display_name(), f.va, graph.blocks.len());
+    println!("; {} @ {:#x}  ({} blocks)", p.name_of(f.va), f.va, graph.blocks.len());
     for b in &graph.blocks {
         for ins in &b.insns {
             println!("  {:#012x}  {}", ins.va, ins.text);
@@ -262,6 +277,47 @@ fn xref(binary: &PathBuf, target: &str) -> Result<()> {
             _ => "?",
         };
         println!("  {:#012x}  {}  (in {})", src, k, p.name_of(enclosing(&p, *src)));
+    }
+    Ok(())
+}
+
+fn ue(binary: &PathBuf, class: Option<String>, out: Option<PathBuf>, json: Option<PathBuf>) -> Result<()> {
+    let p = Program::load(binary)?;
+    let starts: std::collections::HashSet<u64> = p.funcs.iter().map(|f| f.va).collect();
+    let t = std::time::Instant::now();
+    let Some(info) = redec_core::ue::analyze(&p.bin, &starts) else {
+        println!("no Unreal Engine 5.3+ reflection tables found");
+        return Ok(());
+    };
+    let props: usize = info.classes.iter().chain(&info.structs).map(|c| c.properties.len()).sum();
+    println!(
+        "{} classes, {} structs, {} properties, {} native functions ({} property records) in {:.2}s",
+        info.classes.len(),
+        info.structs.len(),
+        props,
+        info.native_functions.len(),
+        info.property_records,
+        t.elapsed().as_secs_f64()
+    );
+    if let Some(q) = class {
+        let hits = info.find(&q);
+        println!("{} matching \"{q}\"", hits.len());
+        for c in hits.iter().take(20) {
+            print!("\n{}", redec_core::ue::UeInfo::render(c));
+        }
+    }
+    if let Some(path) = out {
+        let mut s = String::from("// redec: Unreal Engine reflection read statically from the executable.\n// Offsets are bytes from the start of the object.\n\n");
+        for c in info.structs.iter().chain(&info.classes) {
+            s.push_str(&redec_core::ue::UeInfo::render(c));
+            s.push('\n');
+        }
+        std::fs::write(&path, s)?;
+        println!("wrote {}", path.display());
+    }
+    if let Some(path) = json {
+        std::fs::write(&path, serde_json::to_string(&info)?)?;
+        println!("wrote {}", path.display());
     }
     Ok(())
 }

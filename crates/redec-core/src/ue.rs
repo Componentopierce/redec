@@ -1,0 +1,598 @@
+//! Static Unreal Engine reflection, read from the file without running the game.
+//!
+//! UnrealHeaderTool compiles each class's reflection data into constant tables:
+//! property records (name, type, flags, offset), class and struct records that
+//! point at lists of them, registration entries that pair a class's
+//! `StaticClass` with its name, and name -> native thunk pairs for UFunctions.
+//! A runtime dumper reads the objects the engine builds from these tables; this
+//! module reads the tables themselves. Layouts are those of UE 5.3 and later.
+//!
+//! What is not in the executable is not found: Blueprint-only classes live in the
+//! game's .pak/.uasset files.
+
+use crate::loader::Binary;
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+use rayon::prelude::*;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UeProperty {
+    pub name: String,
+    /// C++-style type, e.g. `TArray<FVector>` or `APlayerState*`.
+    pub type_name: String,
+    /// Byte offset in the owning object. None when the table does not hold it.
+    pub offset: Option<u32>,
+    /// Bit mask of a bitfield bool.
+    pub bit_mask: Option<u8>,
+    pub array_dim: u16,
+    /// EPropertyFlags.
+    pub flags: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UeType {
+    /// Prefixed C++ name: `APlayerController`, `UObject`, `FVector`.
+    pub name: String,
+    pub is_struct: bool,
+    /// sizeof for structs; classes do not store it in these tables.
+    pub size: Option<u32>,
+    /// Address of the class or struct record.
+    pub record: u64,
+    pub properties: Vec<UeProperty>,
+}
+
+#[derive(Default, Serialize)]
+pub struct UeInfo {
+    pub classes: Vec<UeType>,
+    pub structs: Vec<UeType>,
+    /// (thunk address, `exec<Name>`) from the name -> native function tables.
+    pub native_functions: Vec<(u64, String)>,
+    pub property_records: usize,
+}
+
+impl UeInfo {
+    pub fn find(&self, name: &str) -> Vec<&UeType> {
+        let lower = name.to_ascii_lowercase();
+        self.classes
+            .iter()
+            .chain(&self.structs)
+            .filter(|t| t.name.to_ascii_lowercase().contains(&lower))
+            .collect()
+    }
+
+    /// One type as C++-like text, properties in offset order.
+    pub fn render(t: &UeType) -> String {
+        let kind = if t.is_struct { "struct" } else { "class" };
+        let size = t.size.map(|s| format!(", size {s:#x}")).unwrap_or_default();
+        let mut s = format!(
+            "{kind} {} {{  // {} properties{size}, record {:#x}\n",
+            t.name,
+            t.properties.len(),
+            t.record
+        );
+        for p in &t.properties {
+            let off = p.offset.map(|o| format!("{o:#06x}")).unwrap_or_else(|| "  ?   ".into());
+            let dim = if p.array_dim > 1 { format!("[{}]", p.array_dim) } else { String::new() };
+            let bit = p.bit_mask.map(|m| format!(" : 1;  // mask {m:#04x}")).unwrap_or_else(|| ";".into());
+            s.push_str(&format!("    /* {off} */ {} {}{dim}{bit}\n", p.type_name, p.name));
+        }
+        s.push_str("};\n");
+        s
+    }
+}
+
+struct RawProp {
+    name: String,
+    gen: u8,
+    offset: u16,
+    array_dim: u16,
+    flags: u64,
+    /// The qwords after the base record: class/struct/enum/setter function.
+    tail: [u64; 2],
+}
+
+struct Mem<'a> {
+    bin: &'a Binary,
+    exec: Vec<(u64, u64)>,
+}
+
+impl<'a> Mem<'a> {
+    fn new(bin: &'a Binary) -> Self {
+        let exec = bin
+            .text_sections()
+            .map(|s| (s.va, s.va + s.data.len() as u64))
+            .collect();
+        Mem { bin, exec }
+    }
+    fn is_code(&self, v: u64) -> bool {
+        self.exec.iter().any(|&(lo, hi)| v >= lo && v < hi)
+    }
+    fn is_data(&self, v: u64) -> bool {
+        self.bin
+            .section_at(v)
+            .is_some_and(|s| !s.executable && v < s.va + s.data.len() as u64)
+    }
+    fn u64(&self, v: u64) -> Option<u64> {
+        let b = self.bin.bytes_at(v, 8)?;
+        (b.len() == 8).then(|| u64::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn ident(&self, v: u64) -> Option<String> {
+        let b = self.bin.bytes_at(v, 128)?;
+        let n = b.iter().position(|&c| c == 0)?;
+        valid_ident(&b[..n]).then(|| String::from_utf8_lossy(&b[..n]).into_owned())
+    }
+    fn wide_ident(&self, v: u64) -> Option<String> {
+        let b = self.bin.bytes_at(v, 256)?;
+        let mut out = Vec::new();
+        for c in b.chunks_exact(2) {
+            let ch = u16::from_le_bytes([c[0], c[1]]);
+            if ch == 0 {
+                return valid_ident(&out).then(|| String::from_utf8_lossy(&out).into_owned());
+            }
+            if ch > 0x7f {
+                return None;
+            }
+            out.push(ch as u8);
+        }
+        None
+    }
+    /// RIP-relative operand targets of the first `span` bytes of code at `va`.
+    fn rip_targets(&self, va: u64, span: usize) -> Vec<u64> {
+        let Some(bytes) = self.bin.bytes_at(va, span) else {
+            return Vec::new();
+        };
+        let mut dec = Decoder::with_ip(self.bin.arch.bitness(), bytes, va, DecoderOptions::NONE);
+        let mut out = Vec::new();
+        while dec.can_decode() {
+            let i = dec.decode();
+            if i.is_ip_rel_memory_operand() {
+                out.push(i.ip_rel_memory_address());
+            }
+            if i.mnemonic() == Mnemonic::Ret {
+                break;
+            }
+        }
+        out
+    }
+}
+
+fn valid_ident(b: &[u8]) -> bool {
+    !b.is_empty()
+        && b.len() <= 120
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// Every aligned qword slot in the non-executable sections, as (va, data offset).
+fn data_slots(bin: &Binary) -> Vec<(u64, &[u8])> {
+    bin.sections
+        .iter()
+        .filter(|s| !s.executable && !s.data.is_empty())
+        .map(|s| (s.va, s.data.as_slice()))
+        .collect()
+}
+
+fn rd(d: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
+}
+
+/// Read every UE 5.3+ reflection table in `bin`. None when the binary has no
+/// such tables. `func_starts` filters the native-function pairs to real
+/// function starts.
+pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
+    let mem = Mem::new(bin);
+    let slots = data_slots(bin);
+
+    // 1. Property records (FPropertyParamsBase, 5.3+):
+    //    +0 NameUTF8  +8 RepNotifyFuncUTF8|0  +16 PropertyFlags  +24 GenFlags u8
+    //    +28 ObjectFlags  +32 SetterFunc  +40 GetterFunc  +48 ArrayDim u16  +50 Offset u16
+    let props: HashMap<u64, RawProp> = slots
+        .par_iter()
+        .flat_map_iter(|&(base, d)| {
+            let mem = &mem;
+            (0..d.len().saturating_sub(72)).step_by(8).filter_map(move |o| {
+                let gen = rd(d, o + 24);
+                if gen & !0x7f_0000_007f != 0 || gen & 0x7f > 0x30 {
+                    return None;
+                }
+                let array_dim = u16::from_le_bytes([d[o + 48], d[o + 49]]);
+                if array_dim == 0 || array_dim > 4096 {
+                    return None;
+                }
+                let (n, rep) = (rd(d, o), rd(d, o + 8));
+                if !mem.is_data(n) || (rep != 0 && !mem.is_data(rep)) {
+                    return None;
+                }
+                let name = mem.ident(n)?;
+                if rep != 0 && mem.ident(rep).is_none() {
+                    return None;
+                }
+                Some((
+                    base + o as u64,
+                    RawProp {
+                        name,
+                        gen: (gen & 0x7f) as u8,
+                        offset: u16::from_le_bytes([d[o + 50], d[o + 51]]),
+                        array_dim,
+                        flags: rd(d, o + 16),
+                        tail: [rd(d, o + 56), rd(d, o + 64)],
+                    },
+                ))
+            })
+        })
+        .collect();
+    if props.len() < 64 {
+        return None;
+    }
+    let is_list = |pa: u64, n: usize| (0..n).all(|k| mem.u64(pa + 8 * k as u64).is_some_and(|p| props.contains_key(&p)));
+
+    // 2. Class records (FClassParams, 5.3+):
+    //    +0 ClassNoRegisterFunc  +8 ConfigName|0  +16 CppClassInfo  +24 Dependencies
+    //    +32 FunctionLinkArray|0  +40 PropertyArray|0  +48 Interfaces|0
+    //    +56 bits: deps:4 funcs:11 props:11 ifaces:6   +60 ClassFlags
+    struct RawClass {
+        record: u64,
+        no_register: u64,
+        props: (u64, usize),
+    }
+    let classes: Vec<RawClass> = slots
+        .par_iter()
+        .flat_map_iter(|&(base, d)| {
+            let (mem, is_list) = (&mem, &is_list);
+            (0..d.len().saturating_sub(64)).step_by(8).filter_map(move |o| {
+                let nr = rd(d, o);
+                if !mem.is_code(nr) || !mem.is_data(rd(d, o + 16)) {
+                    return None;
+                }
+                let cfg = rd(d, o + 8);
+                if cfg != 0 && mem.ident(cfg).is_none() {
+                    return None;
+                }
+                let (fl, pa, ifc) = (rd(d, o + 32), rd(d, o + 40), rd(d, o + 48));
+                let bits = u32::from_le_bytes(d[o + 56..o + 60].try_into().unwrap());
+                let (nf, np, ni) = ((bits >> 4) & 0x7ff, (bits >> 15) & 0x7ff, bits >> 26);
+                if (np == 0) != (pa == 0) || (nf == 0) != (fl == 0) || (ni == 0) != (ifc == 0) {
+                    return None;
+                }
+                if np > 0 && !is_list(pa, np as usize) {
+                    return None;
+                }
+                Some(RawClass {
+                    record: base + o as u64,
+                    no_register: nr,
+                    props: (pa, np as usize),
+                })
+            })
+        })
+        .collect();
+
+    // 3. Struct records (FStructParams, 5.3+):
+    //    +0 NameUTF8  +8 PropertyArray|0  +16 NumProperties u16  +18 SizeOf u16
+    //    +20 AlignOf u16  +24 ObjectFlags  +28 StructFlags  +32 Outer  +40 Super|0  +48 StructOps|0
+    struct RawStruct {
+        record: u64,
+        name: String,
+        size: u32,
+        props: (u64, usize),
+    }
+    let structs: Vec<RawStruct> = slots
+        .par_iter()
+        .flat_map_iter(|&(base, d)| {
+            let (mem, is_list) = (&mem, &is_list);
+            (0..d.len().saturating_sub(56)).step_by(8).filter_map(move |o| {
+                let (outer, sup, ops) = (rd(d, o + 32), rd(d, o + 40), rd(d, o + 48));
+                if !mem.is_code(outer) || (sup != 0 && !mem.is_code(sup)) || (ops != 0 && !mem.is_code(ops)) {
+                    return None;
+                }
+                let align = u16::from_le_bytes([d[o + 20], d[o + 21]]);
+                if !matches!(align, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+                    return None;
+                }
+                let pa = rd(d, o + 8);
+                let np = u16::from_le_bytes([d[o + 16], d[o + 17]]) as usize;
+                if (np == 0) != (pa == 0) || (np > 0 && !is_list(pa, np)) {
+                    return None;
+                }
+                let name = mem.ident(rd(d, o))?;
+                Some(RawStruct {
+                    record: base + o as u64,
+                    name,
+                    size: u16::from_le_bytes([d[o + 18], d[o + 19]]) as u32,
+                    props: (pa, np),
+                })
+            })
+        })
+        .collect();
+    if classes.is_empty() && structs.is_empty() {
+        return None;
+    }
+
+    // 4. Class names. Registration entries hold three code pointers (one is the
+    //    class's StaticClass), then the wide name, then a pointer to its info.
+    let mut by_code: HashMap<u64, String> = HashMap::new();
+    for &(base, d) in &slots {
+        for o in (0..d.len().saturating_sub(40)).step_by(8) {
+            let (c1, c2, c3, nm, info) = (rd(d, o), rd(d, o + 8), rd(d, o + 16), rd(d, o + 24), rd(d, o + 32));
+            if mem.is_code(c1) && mem.is_code(c2) && mem.is_code(c3) && bin.section_at(info).is_some() && !mem.is_code(info) {
+                if let Some(w) = mem.wide_ident(nm) {
+                    for c in [c1, c2, c3] {
+                        by_code.entry(c).or_insert_with(|| w.clone());
+                    }
+                }
+            }
+            let _ = base;
+        }
+    }
+    let class_name = |nr: u64| -> Option<String> {
+        if let Some(n) = by_code.get(&nr) {
+            return Some(n.clone());
+        }
+        // NoRegister usually tail-calls StaticClass, or inlines it.
+        let targets = branch_targets(&mem, nr, 32);
+        for t in &targets {
+            if let Some(n) = by_code.get(t) {
+                return Some(n.clone());
+            }
+        }
+        // Inlined StaticClass: GetPrivateStaticClassBody(Package, TEXT("UName") + 1, ...)
+        for t in mem.rip_targets(nr, 400) {
+            for back in [2u64, 0] {
+                if let Some(w) = mem.wide_ident(t.wrapping_sub(back)) {
+                    let prefixed = back == 2 && matches!(w.as_bytes()[0], b'U' | b'A' | b'F' | b'I' | b'S');
+                    if back == 0 || prefixed {
+                        if !w.starts_with("Script") {
+                            return Some(w);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    };
+    let named_classes: Vec<(RawClass, String)> = classes
+        .into_par_iter()
+        .map(|c| {
+            let n = class_name(c.no_register).unwrap_or_else(|| format!("UClass_{:x}", c.record));
+            (c, n)
+        })
+        .collect();
+
+    // Type names for object and struct properties: a class property points at
+    // the class's NoRegister; a struct property at a function that references
+    // the struct record.
+    let nr_name: HashMap<u64, String> = named_classes.iter().map(|(c, n)| (c.no_register, n.clone())).collect();
+    let struct_at: HashMap<u64, String> = structs.iter().map(|s| (s.record, format!("F{}", s.name))).collect();
+    let type_of_func = |f: u64| -> Option<String> {
+        if let Some(n) = nr_name.get(&f) {
+            return Some(n.clone());
+        }
+        mem.rip_targets(f, 64).into_iter().find_map(|t| struct_at.get(&t).cloned())
+    };
+
+    let build = |pa: u64, np: usize| -> Vec<UeProperty> {
+        let raw: Vec<&RawProp> = (0..np)
+            .filter_map(|k| mem.u64(pa + 8 * k as u64).and_then(|p| props.get(&p)))
+            .collect();
+        fold_properties(&raw, &mem, &type_of_func)
+    };
+
+    let mut out = UeInfo {
+        property_records: props.len(),
+        ..Default::default()
+    };
+    out.classes = named_classes
+        .par_iter()
+        .map(|(c, n)| UeType {
+            name: n.clone(),
+            is_struct: false,
+            size: None,
+            record: c.record,
+            properties: build(c.props.0, c.props.1),
+        })
+        .collect();
+    out.structs = structs
+        .par_iter()
+        .map(|s| UeType {
+            name: format!("F{}", s.name),
+            is_struct: true,
+            size: Some(s.size),
+            record: s.record,
+            properties: build(s.props.0, s.props.1),
+        })
+        .collect();
+    out.classes.sort_by(|a, b| a.name.cmp(&b.name));
+    out.structs.sort_by(|a, b| a.name.cmp(&b.name));
+
+    out.native_functions = native_functions(bin, func_starts);
+    Some(out)
+}
+
+/// Does the binary look like an Unreal Engine build? (a `/Script/` package name)
+pub fn is_unreal(strings: &crate::strings::StringTable) -> bool {
+    strings.iter().any(|s| s.text.starts_with("/Script/"))
+}
+
+/// UFunction native thunks from the `{ NameUTF8, &execName }` tables, as
+/// (thunk address, `exec<Name>`). Only pairs whose code pointer is a known
+/// function start are kept.
+pub fn native_functions(bin: &Binary, func_starts: &HashSet<u64>) -> Vec<(u64, String)> {
+    let mem = Mem::new(bin);
+    let slots = data_slots(bin);
+    let mut natives: Vec<(u64, String)> = slots
+        .par_iter()
+        .flat_map_iter(|&(_, d)| {
+            let mem = &mem;
+            (0..d.len().saturating_sub(16)).step_by(8).filter_map(move |o| {
+                let (n, f) = (rd(d, o), rd(d, o + 8));
+                if !func_starts.contains(&f) || !mem.is_data(n) {
+                    return None;
+                }
+                mem.ident(n).map(|name| (f, format!("exec{name}")))
+            })
+        })
+        .collect();
+    natives.sort_unstable();
+    natives.dedup_by_key(|(f, _)| *f);
+    natives
+}
+
+/// Direct jmp/call targets in the first `span` bytes of code at `va`.
+fn branch_targets(mem: &Mem, va: u64, span: usize) -> Vec<u64> {
+    let Some(bytes) = mem.bin.bytes_at(va, span) else {
+        return Vec::new();
+    };
+    let mut dec = Decoder::with_ip(mem.bin.arch.bitness(), bytes, va, DecoderOptions::NONE);
+    let mut out = Vec::new();
+    while dec.can_decode() {
+        let i = dec.decode();
+        if matches!(i.op0_kind(), OpKind::NearBranch32 | OpKind::NearBranch64) {
+            out.push(i.near_branch_target());
+        }
+        if matches!(i.mnemonic(), Mnemonic::Ret | Mnemonic::Jmp) {
+            break;
+        }
+    }
+    out
+}
+
+const ARRAY: u8 = 0x16;
+const MAP: u8 = 0x17;
+const SET: u8 = 0x18;
+const STRUCT: u8 = 0x19;
+const BOOL: u8 = 0x0c;
+const OPTIONAL: u8 = 0x21;
+
+/// Turn a property list into members: container inner records (listed just
+/// before their container) fold into the container's type.
+fn fold_properties(raw: &[&RawProp], mem: &Mem, type_of_func: &dyn Fn(u64) -> Option<String>) -> Vec<UeProperty> {
+    let base = |p: &RawProp| p.gen & 0x3f;
+    let mut inner = vec![false; raw.len()];
+    for i in 0..raw.len() {
+        let want = match base(raw[i]) {
+            MAP => 2,
+            ARRAY | SET | OPTIONAL => 1,
+            _ => 0,
+        };
+        let mut j = i;
+        for _ in 0..want {
+            if j == 0 {
+                break;
+            }
+            let cand = &raw[j - 1];
+            if cand.name == raw[i].name || cand.name == format!("{}_Key", raw[i].name) {
+                inner[j - 1] = true;
+                j -= 1;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for i in 0..raw.len() {
+        if inner[i] {
+            continue;
+        }
+        let p = raw[i];
+        let type_name = match base(p) {
+            MAP => {
+                let (v, k) = (i.checked_sub(2).map(|j| raw[j]), i.checked_sub(1).map(|j| raw[j]));
+                format!(
+                    "TMap<{}, {}>",
+                    k.map(|k| scalar_type(k, type_of_func)).unwrap_or_default(),
+                    v.map(|v| scalar_type(v, type_of_func)).unwrap_or_default()
+                )
+            }
+            ARRAY | SET | OPTIONAL => {
+                let wrap = match base(p) {
+                    ARRAY => "TArray",
+                    SET => "TSet",
+                    _ => "TOptional",
+                };
+                let e = i.checked_sub(1).map(|j| scalar_type(raw[j], type_of_func)).unwrap_or_default();
+                format!("{wrap}<{e}>")
+            }
+            _ => scalar_type(p, type_of_func),
+        };
+        let (offset, bit_mask) = if base(p) == BOOL {
+            bool_location(p, mem)
+        } else {
+            (Some(p.offset as u32), None)
+        };
+        out.push(UeProperty {
+            name: p.name.clone(),
+            type_name,
+            offset,
+            bit_mask,
+            array_dim: p.array_dim,
+            flags: p.flags,
+        });
+    }
+    out.sort_by_key(|p| (p.offset.unwrap_or(u32::MAX), p.bit_mask.unwrap_or(0)));
+    out
+}
+
+/// Offset and mask of a bool: from its SetBit function when it has one
+/// (`or byte [rcx+off], mask` / `mov byte [rcx+off], 1`), else the stored offset.
+fn bool_location(p: &RawProp, mem: &Mem) -> (Option<u32>, Option<u8>) {
+    for &f in &p.tail {
+        if !mem.is_code(f) {
+            continue;
+        }
+        let Some(bytes) = mem.bin.bytes_at(f, 32) else { continue };
+        let mut dec = Decoder::with_ip(mem.bin.arch.bitness(), bytes, f, DecoderOptions::NONE);
+        while dec.can_decode() {
+            let i = dec.decode();
+            if matches!(i.mnemonic(), Mnemonic::Or | Mnemonic::Mov)
+                && i.op0_kind() == OpKind::Memory
+                && i.memory_base() == Register::RCX
+                && i.memory_index() == Register::None
+                && i.memory_size().size() == 1
+                && i.op1_kind() == OpKind::Immediate8
+            {
+                let off = i.memory_displacement64() as u32;
+                let mask = i.immediate8();
+                let bit = (i.mnemonic() == Mnemonic::Or).then_some(mask);
+                return (Some(off), bit);
+            }
+            if i.mnemonic() == Mnemonic::Ret {
+                break;
+            }
+        }
+    }
+    let native = p.gen & 0x40 != 0;
+    (native.then_some(p.offset as u32), None)
+}
+
+fn scalar_type(p: &RawProp, type_of_func: &dyn Fn(u64) -> Option<String>) -> String {
+    let named = || p.tail.iter().find_map(|&f| type_of_func(f));
+    let obj = || named().unwrap_or_else(|| "UObject".into());
+    match p.gen & 0x3f {
+        0x00 => "uint8".into(),
+        0x01 => "int8".into(),
+        0x02 => "int16".into(),
+        0x03 | 0x08 => "int32".into(),
+        0x04 => "int64".into(),
+        0x05 => "uint16".into(),
+        0x06 | 0x09 => "uint32".into(),
+        0x07 => "uint64".into(),
+        0x0a => "float".into(),
+        0x0b | 0x20 => "double".into(),
+        BOOL => "bool".into(),
+        0x0d => format!("TSoftClassPtr<{}>", obj()),
+        0x0e => format!("TWeakObjectPtr<{}>", obj()),
+        0x0f => format!("TLazyObjectPtr<{}>", obj()),
+        0x10 => format!("TSoftObjectPtr<{}>", obj()),
+        0x11 => format!("TSubclassOf<{}>", obj()),
+        0x12 => format!("{}*", obj()),
+        0x13 => format!("TScriptInterface<{}>", obj()),
+        0x14 => "FName".into(),
+        0x15 => "FString".into(),
+        STRUCT => named().unwrap_or_else(|| "struct".into()),
+        0x1a => "FScriptDelegate".into(),
+        0x1b => "FMulticastInlineDelegate".into(),
+        0x1c => "FMulticastSparseDelegate".into(),
+        0x1d => "FText".into(),
+        0x1e => "enum".into(),
+        0x1f => "TFieldPath<FField>".into(),
+        g => format!("prop_{g:#x}"),
+    }
+}

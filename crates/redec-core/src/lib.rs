@@ -24,6 +24,7 @@ pub mod strings;
 pub mod structure;
 pub mod switch;
 pub mod types;
+pub mod ue;
 pub mod xref;
 
 pub use arch::Arch;

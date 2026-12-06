@@ -43,6 +43,16 @@ impl Program {
         for f in &funcs {
             names.entry(f.va).or_insert_with(|| f.display_name());
         }
+        // Unreal Engine builds: name UFunction native thunks (`execGetHealth`).
+        if crate::ue::is_unreal(&strings) {
+            let starts: std::collections::HashSet<u64> = funcs.iter().map(|f| f.va).collect();
+            for (va, n) in crate::ue::native_functions(&bin, &starts) {
+                let e = names.entry(va).or_insert_with(String::new);
+                if e.is_empty() || e.starts_with("sub_") {
+                    *e = n;
+                }
+            }
+        }
         // Import IAT slots resolve to the imported function's name, so an
         // indirect call through a slot renders as a named call.
         for imp in &bin.imports {
