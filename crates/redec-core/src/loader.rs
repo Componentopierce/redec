@@ -198,9 +198,10 @@ impl Binary {
             }
         }
 
-        let pdata = parse_pdata(&sections, image_base);
+        let exceptions = exception_table(arch, &data, &sections, image_base);
+        let pdata = parse_pdata(&exceptions, image_base);
         let imports = parse_imports(arch, &data, image_base);
-        let chunk_roots = parse_chunk_roots(&sections, image_base);
+        let chunk_roots = parse_chunk_roots(&exceptions, &sections, image_base);
         let noreturn_slots = imports
             .iter()
             .filter(|i| {
@@ -253,14 +254,42 @@ impl Binary {
     }
 }
 
+/// Bytes of the PE exception table, found the way the loader finds it: through
+/// the exception data directory, wherever the section holding it is named.
+/// Protected builds often move it out of `.pdata`. Falls back to a `.pdata`
+/// section when the directory is missing or unreadable.
+fn exception_table(arch: Arch, data: &[u8], sections: &[Section], image_base: u64) -> Vec<u8> {
+    if arch == Arch::X64 {
+        if let Ok(pe) = PeFile64::parse(data) {
+            if let Some(dir) = pe.data_directory(pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+                let (rva, size) = dir.address_range();
+                let va = image_base + rva as u64;
+                if size > 0 {
+                    if let Some(s) = sections
+                        .iter()
+                        .find(|s| va >= s.va && va < s.va + s.data.len() as u64)
+                    {
+                        let off = (va - s.va) as usize;
+                        if let Some(b) = s.data.get(off..off + size as usize) {
+                            return b.to_vec();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sections
+        .iter()
+        .find(|s| s.name == ".pdata")
+        .map(|s| s.data.clone())
+        .unwrap_or_default()
+}
+
 /// Parse the PE exception table. Each IMAGE_RUNTIME_FUNCTION_ENTRY is 12 bytes:
 /// BeginAddress (RVA u32), EndAddress (RVA u32), UnwindInfoAddress (RVA u32).
-fn parse_pdata(sections: &[Section], image_base: u64) -> Vec<(u64, u64)> {
+fn parse_pdata(table: &[u8], image_base: u64) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
-    let Some(sec) = sections.iter().find(|s| s.name == ".pdata") else {
-        return out;
-    };
-    let d = &sec.data;
+    let d = table;
     let mut i = 0;
     while i + 12 <= d.len() {
         let begin = u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]) as u64;
@@ -277,11 +306,8 @@ fn parse_pdata(sections: &[Section], image_base: u64) -> Vec<(u64, u64)> {
 
 /// Map each chained .pdata entry to the function that owns it, following chains
 /// of UNW_FLAG_CHAININFO (and indirect entries) to the root.
-fn parse_chunk_roots(sections: &[Section], image_base: u64) -> HashMap<u64, u64> {
+fn parse_chunk_roots(table: &[u8], sections: &[Section], image_base: u64) -> HashMap<u64, u64> {
     let mut out = HashMap::new();
-    let Some(pdata) = sections.iter().find(|s| s.name == ".pdata") else {
-        return out;
-    };
     let read = |rva: u64, len: usize| -> Option<&[u8]> {
         let va = image_base + rva;
         let s = sections
@@ -294,7 +320,7 @@ fn parse_chunk_roots(sections: &[Section], image_base: u64) -> HashMap<u64, u64>
     };
 
     let mut parent: HashMap<u32, u32> = HashMap::new();
-    for e in pdata.data.chunks_exact(12) {
+    for e in table.chunks_exact(12) {
         let begin = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
         let unwind = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as u64;
         if begin == 0 {

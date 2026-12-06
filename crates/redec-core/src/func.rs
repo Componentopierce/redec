@@ -164,6 +164,60 @@ pub fn discover_with(
     fns.into_values().collect()
 }
 
+/// Executable sections that look like a protector's code rather than the
+/// program's: in a binary with an exception table, a code section whose
+/// density of .pdata function starts is under 1% of the binary's average.
+/// Calls and jumps inside such a section are mostly obfuscation (a `push`
+/// split into `mov` + `lea` + `jmp`, junk bytes), so their targets are not
+/// function starts.
+pub fn protector_ranges(bin: &Binary) -> Vec<(u64, u64)> {
+    let pdata = &bin.pdata;
+    if pdata.is_empty() {
+        return Vec::new();
+    }
+    let secs: Vec<(u64, u64, usize)> = bin
+        .text_sections()
+        .map(|s| {
+            let (lo, hi) = (s.va, s.va + s.data.len() as u64);
+            let a = pdata.partition_point(|&(st, _)| st < lo);
+            let b = pdata.partition_point(|&(st, _)| st < hi);
+            (lo, hi, b - a)
+        })
+        .collect();
+    let bytes: u64 = secs.iter().map(|&(lo, hi, _)| hi - lo).sum();
+    let starts: usize = secs.iter().map(|&(_, _, n)| n).sum();
+    if bytes == 0 || starts == 0 {
+        return Vec::new();
+    }
+    let avg = starts as f64 / bytes as f64;
+    secs.into_iter()
+        .filter(|&(lo, hi, n)| (n as f64 / (hi - lo).max(1) as f64) < avg * 0.01)
+        .map(|(lo, hi, _)| (lo, hi))
+        .collect()
+}
+
+/// Direct call targets, minus calls made from inside a protector section to
+/// that same section (see [`protector_ranges`]).
+pub fn call_targets_outside_protector(xref: &crate::xref::XrefIndex, protector: &[(u64, u64)]) -> Vec<u64> {
+    let range_of = |v: u64| protector.iter().position(|&(lo, hi)| v >= lo && v < hi);
+    let mut t: Vec<u64> = xref
+        .kind
+        .iter()
+        .zip(&xref.dst)
+        .zip(&xref.src)
+        .filter(|((k, d), s)| {
+            **k == 2 && match range_of(**d) {
+                Some(r) => range_of(**s) != Some(r),
+                None => true,
+            }
+        })
+        .map(|((_, d), _)| *d)
+        .collect();
+    t.sort_unstable();
+    t.dedup();
+    t
+}
+
 /// Function starts known only by their address: pointer-sized values in data
 /// sections (vtables, function tables) and RIP-relative references from code
 /// (`lea rcx, [callback]`) that land in executable code.
@@ -216,9 +270,10 @@ pub fn code_pointer_targets(bin: &Binary, xref: &crate::xref::XrefIndex) -> Vec<
     cand.par_sort_unstable();
     cand.dedup();
     let bitness = bin.arch.bitness();
+    let protector = protector_ranges(bin);
     cand.into_par_iter()
         .filter(|&v| {
-            if inside_pdata(v) {
+            if inside_pdata(v) || protector.iter().any(|&(lo, hi)| v >= lo && v < hi) {
                 return false;
             }
             let Some(bytes) = bin.bytes_at(v, 16) else {
