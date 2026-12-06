@@ -94,7 +94,7 @@ The third reply contains:
 arch x86-64
 image_base 0x140000000
 entry 0x1400019c0
-functions 453
+functions 518
 strings 750
 xrefs 10039
 ```
@@ -361,14 +361,16 @@ Check with `claude mcp list`.
 
 ## Speed
 
-Measured 2026-12-04 on Windows 11, 16 threads, release build. "Full decompile" is
-`redec decomp-all`: every function to pseudo-C, in parallel.
+Measured 2026-12-05 on Windows 11, 16 threads, release build, after function
+discovery started following code addresses in data. The `msedge.dll` row is from
+2026-12-04, before that change. "Full decompile" is `redec decomp-all`: every
+function to pseudo-C, in parallel.
 
 | Binary | Size | Functions | Load + analysis | Full decompile |
 |---|---|---|---|---|
-| `notepad.exe` | 1 MB | 453 | 0.09 s | 0.45 s |
-| `ntdll.dll` | 3 MB | 4,309 | | 0.90 s (4,800 fns/s) |
-| `shell32.dll` | 8 MB | 23,875 | 0.16 s | 2.68 s (8,905 fns/s) |
+| `notepad.exe` | 1 MB | 518 | 0.12 s | 0.59 s |
+| `ntdll.dll` | 3 MB | 4,350 | 0.13 s | 1.11 s (3,935 fns/s) |
+| `shell32.dll` | 8 MB | 31,732 | 0.20 s | 2.89 s (10,994 fns/s) |
 | `msedge.dll` 158.0.4370.45 | 368 MB | 907,859 | | 152 s (5,967 fns/s) |
 
 Small binaries are dominated by process start-up; throughput rises with size.
@@ -377,11 +379,12 @@ Against IDA on the same `shell32.dll` (IDA 9, idalib, headless):
 
 | | redec | IDA |
 |---|---|---|
-| Load + analysis | 0.16 s | 121.5 s |
-| Functions found | 23,875 | 34,062 |
-| Decompile speed | 8,905 fns/s | 25 fns/s (Hex-Rays, 2,000-function sample) |
-| Whole binary to C | 2.7 s | about 23 min (extrapolated) |
+| Load + analysis | 0.20 s | 121.5 s |
+| Functions found | 31,732 | 34,062 |
+| Decompile speed | 10,994 fns/s | 25 fns/s (Hex-Rays, 2,000-function sample) |
+| Whole binary to C | 2.9 s | about 23 min (extrapolated) |
 
-IDA finds more functions and Hex-Rays output is more polished; redec answers in
+IDA finds a few more functions (mostly C++ exception-unwind stubs) and Hex-Rays
+output is more polished; redec answers in
 the time IDA takes to start. That gap is why the combination works: redec to
 search and narrow, IDA or Ghidra to finish.

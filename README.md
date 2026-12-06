@@ -39,7 +39,7 @@ cores, release build.
 |---|---|---|---|---|
 | `halo3.dll` | 10.6 MB | 23,805 | 1.1 s (21,000 fns/s) | Ghidra about 2 min (171 fns/s) |
 | Reclaimer client (Rust) | 46 MB | 88,932 | 5.9 s (15,000 fns/s) | Ghidra about 7 hours |
-| `shell32.dll` | 8 MB | 23,875 | 2.7 s (8,905 fns/s) | IDA 9: 121.5 s analysis, Hex-Rays 25 fns/s |
+| `shell32.dll` | 8 MB | 31,732 | 2.9 s (10,994 fns/s) | IDA 9: 121.5 s analysis (34,062 functions), Hex-Rays 25 fns/s |
 | `msedge.dll` (Chromium) | 368 MB | 1,661,840 | 51 s (32,000 fns/s) | not run |
 
 The first, second, and last rows were measured 2026-11-22; `shell32.dll` on
@@ -60,7 +60,7 @@ Ghidra finishes loading. Results from 2026-11-22 to 2026-11-23 unless dated, 16 
 | Game binary | Build | Size | Functions | Result |
 |---|---|---|---|---|
 | Halo 3, `halo3.dll` | MSVC C++ | 10.6 MB | 23,805 | full decompile 1.1 s |
-| Path of Exile 2, `PathOfExile.exe` (Nov 17 client) | MSVC C++ | 78.4 MB | 112,299 | load and analysis 0.44 s, full decompile 16.1 s (6,966 fns/s), 362 MB of C; measured 2026-12-05 with another process using about half the CPU. IDA's cold analysis takes 12 to 16 min |
+| Path of Exile 2, `PathOfExile.exe` (Nov 17 client) | MSVC C++ | 78.4 MB | 129,368 | load and analysis 0.63 s, full decompile 23.6 s (5,480 fns/s), 365 MB of C; measured 2026-12-05 with another process using about half the CPU. IDA's cold analysis takes 12 to 16 min |
 | Kingdom Come: Deliverance II, `WHGame.dll` | CryEngine, PGO | 85 MB | 307,574 | load and analysis 0.42 s, full decompile 44.9 s (6,853 fns/s), 469 MB of C |
 | KCD2 multiplayer mod DLL | MinGW GCC | 13.9 MB | 18,056 | full decompile 8.4 s; `bindiff` of two builds showed the sync core unchanged and only the actor loader grown |
 | Rob Run, `GameAssembly.dll` | Unity IL2CPP | 141 MB | 401,015 | full decompile in about 6 min (1,100 to 1,300 fns/s) |
@@ -73,9 +73,15 @@ What the runs showed:
   at about 1,100. IL2CPP code is full of GC write-barrier calls and null and bounds
   checks that split each function into many tiny blocks. A native C++ run in the
   same session still hit 18,600 functions/s, so the slowdown is the code, not
-  contention. The 2026-12-05 Path of Exile 2 runs reached 4,918 and 6,966
+  contention. The 2026-12-05 Path of Exile 2 runs reached 4,900 to 7,000
   functions/s with other work on the machine; it has not been run on an idle
   machine yet.
+- **Many functions are known only by address.** Small leaf methods with no
+  unwind data are reached through vtables and function tables, never by a direct
+  call. Scanning data and `lea` references for code addresses found 17,069 more
+  functions in Path of Exile 2 and brought `shell32.dll` from 23,875 to 31,732
+  (IDA: 34,062). Most of what is still not listed are C++ exception-unwind stubs
+  of 16 bytes or less.
 - **Writing to disk dominates big dumps.** KCD2 decompiled in 46 s, but writing
   307,000 per-function files took 7.4 min. Use `decomp-all` without `--out` to
   measure, and `dump` when you want the files.
