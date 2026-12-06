@@ -16,6 +16,9 @@ your way around a binary:
 - **Cross-references**: who calls a function, what it calls, and every code
   reference to an address.
 - **Strings and imports**, with the code that uses them.
+- **Unreal Engine class layouts** (UE 5.3+): `redec ue` reads classes, structs,
+  property offsets and UFunction names from the executable, with no game running.
+  See the [README](../README.md#unreal-engine-reflection).
 
 It does this for *every* function in parallel, so a whole binary takes seconds
 rather than the minutes or hours a full Ghidra or IDA analysis takes. Results on
@@ -329,6 +332,12 @@ Short and direct works best. Templates:
 
 > `redec dump` the binary to `D:/dumps/game_redec`, then `rg` the structured C for
 > every write to offset `0x2C8`.
+
+**Unreal Engine game**
+
+> `redec ue Game-Win64-Shipping.exe --out game_sdk.h`, then tell me which class has
+> a property at offset `0x330` and what type it is, and decompile the native
+> function behind `GetHealth`.
 
 ## Making redec the default
 

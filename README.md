@@ -17,6 +17,9 @@ in seconds. It is written from scratch in Rust and built to run headless:
   decompile a binary without waiting on a full analysis.
 - **A CLI for scripts.** One command per question, plain text out, or the whole
   binary dumped to disk for `rg`.
+- **An Unreal Engine dumper that needs no running game.** `redec ue` reads class
+  layouts, property offsets and UFunction names straight from a UE 5.3+ shipping
+  executable. See [Unreal Engine reflection](#unreal-engine-reflection).
 
 A small desktop GUI is included too, but it is optional.
 
@@ -125,6 +128,63 @@ fast-decomp decompiles every jump-chained fragment in the protector sections as 
 function, which is most of its million-plus. Every exception-table function is in
 redec's list for all three.
 
+## Unreal Engine reflection
+
+`redec ue` reads an Unreal Engine 5.3+ shipping executable's reflection data
+straight from the file: every native class and struct, each property's type and
+byte offset, and the names of the native functions behind UFunctions. It is the
+class and offset SDK a runtime dumper produces, without starting the game,
+injecting anything, or touching its anti-cheat.
+
+```
+redec ue <binary>                    # counts
+redec ue <binary> --class Character  # print matching classes and structs
+redec ue <binary> --out sdk.h        # every class and struct as a C++-style header
+redec ue <binary> --json ue.json     # everything as JSON
+```
+
+Measured 2026-12-05 on `Hunger-Win64-Shipping.exe` (182 MB, UE5): 6,078 classes,
+6,035 structs, 42,448 properties and 24,503 native functions in 0.35 s. From its
+header:
+
+```c
+class ACharacter {  // 40 properties, record 0x148778560
+    /* 0x0330 */ USkeletalMeshComponent* Mesh;
+    /* 0x0338 */ UCharacterMovementComponent* CharacterMovement;
+    /* 0x0340 */ UCapsuleComponent* CapsuleComponent;
+    ...
+};
+
+struct FTransform {  // 3 properties, size 0x60, record 0x14a1fee78
+    /* 0x0000 */ FQuat Rotation;
+    /* 0x0020 */ FVector Translation;
+    /* 0x0040 */ FVector Scale3D;
+};
+```
+
+How it works. Unreal's header tool compiles each class's reflection into constant
+tables, which the engine turns into live objects at startup; a runtime dumper reads
+those objects, redec reads the tables:
+
+- **Property records** give the name, type, flags and offset. Container element
+  records fold into the container's type (`TArray<AActor*>`, `TMap<FName, float>`),
+  and bitfield bools get their offset and mask from their setter function
+  (`AActor`'s replication flags: `0x60`, masks 1, 4, 8, 16, ...).
+- **Class and struct records** point at their property lists.
+- **Registration entries** pair each class's construct function with its name. The
+  construct function loads that class's record, so the name is read from code, not
+  guessed. Object and struct properties get their types the same way.
+- **`{ name, &execName }` tables** name the native thunk behind every UFunction.
+
+On any binary with a `/Script/` package, the decompiler uses those tables too: the
+thunks show up by name (`execSetMaxNumIterations` instead of `sub_142427f00`) in
+`functions`, `disasm`, `decomp`, and through MCP.
+
+Limits: only the UE 5.3+ table layouts are parsed so far. Blueprint-only classes
+live in the game's `.pak` files, not the executable, so they are not listed. Class
+records do not store a class's size (structs do). About one bool in five has no
+stored offset and no setter redec can read, and prints `?`.
+
 ## Which Claude model
 
 For everyday work with the redec MCP server (triage, xrefs, reading decompiled
@@ -180,6 +240,7 @@ redec export-headers <bin> --out f  # C header of recovered prototypes (IDA-pars
 redec export-ida <bin> --out f.py   # IDAPython: name functions + apply prototypes
 redec export-ida-preload <bin> --out f.py  # IDAPython for a cold database: create + name
 redec export-ghidra <bin> --out f.py# Ghidra Python: create + name functions
+redec ue <bin> [--class X] [--out sdk.h] [--json f]  # Unreal Engine classes, structs, offsets
 ```
 
 `<addr>` accepts hex (`0x140001000` or `140001000`), a symbol, or a `sub_xxxx` name.
@@ -257,6 +318,8 @@ and the return type, and emits a typed signature with local declarations.
   reconstruction.
 - Call-argument arity is heuristic (x64 integer convention registers).
 - The Capstone backend is behind a feature flag; iced-x86 is the default.
+- Unreal Engine reflection reads UE 5.3+ layouts only; earlier engines are not
+  parsed yet.
 
 ## Exporting to IDA or Ghidra (optional)
 
