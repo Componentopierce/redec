@@ -23,18 +23,88 @@ const FIRST_STACK_ARG: i64 = 0x20;
 const PROPAGATE_WINDOW: usize = 128;
 const MAX_INLINE_NODES: usize = 24;
 
+/// Maps the register keys (`key()` output) a function uses to small integer ids,
+/// so live sets are bitsets instead of hashed strings.
+#[derive(Default)]
+struct Interner {
+    ids: HashMap<String, u32>,
+}
+
+impl Interner {
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.ids.get(s) {
+            return id;
+        }
+        let id = self.ids.len() as u32;
+        self.ids.insert(s.to_string(), id);
+        id
+    }
+    fn get(&self, s: &str) -> Option<u32> {
+        self.ids.get(s).copied()
+    }
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// A small fixed-width bit set over interned register ids.
+#[derive(Clone, PartialEq, Eq)]
+struct Bits {
+    w: Vec<u64>,
+}
+
+impl Bits {
+    fn new(n: usize) -> Bits {
+        Bits { w: vec![0; n.div_ceil(64)] }
+    }
+    fn insert(&mut self, i: u32) {
+        self.w[i as usize / 64] |= 1u64 << (i % 64);
+    }
+    fn remove(&mut self, i: u32) {
+        self.w[i as usize / 64] &= !(1u64 << (i % 64));
+    }
+    fn contains(&self, i: u32) -> bool {
+        self.w[i as usize / 64] & (1u64 << (i % 64)) != 0
+    }
+    /// self |= other; returns whether self changed.
+    fn union(&mut self, other: &Bits) -> bool {
+        let mut changed = false;
+        for (a, b) in self.w.iter_mut().zip(&other.w) {
+            let n = *a | *b;
+            changed |= n != *a;
+            *a = n;
+        }
+        changed
+    }
+}
+
 pub fn optimize(func: &mut LiftedFunction) {
     recover_args(func);
     strip_saved_regs(func);
     func.params = entry_params(func);
     normalize_returns(func);
+
+    // Intern every register key the function uses, once; propagation and DCE
+    // only remove statements, so no new key appears across passes.
+    let mut intern = Interner::default();
+    for b in &func.blocks {
+        for s in &b.stmts {
+            each_use(s, &mut |u| {
+                intern.intern(u);
+            });
+            for_each_def(s, &mut |d| {
+                intern.intern(key(d));
+            });
+        }
+    }
+
     for _ in 0..3 {
-        let live_out = liveness(func).1;
+        let live_out = liveness(func, &intern).1;
         let mut changed = false;
         for b in &mut func.blocks {
-            let lo = live_out.get(&b.start).cloned().unwrap_or_default();
-            changed |= propagate(&mut b.stmts, &lo);
-            changed |= dce(&mut b.stmts, &lo);
+            let lo = live_out.get(&b.start);
+            changed |= propagate(&mut b.stmts, lo, &intern);
+            changed |= dce(&mut b.stmts, lo, &intern);
         }
         if !changed {
             break;
@@ -620,14 +690,25 @@ fn entry_params(func: &LiftedFunction) -> Vec<String> {
     let Some(first) = func.blocks.first() else {
         return Vec::new();
     };
-    let live_in = liveness(func).0;
+    let mut intern = Interner::default();
+    for b in &func.blocks {
+        for s in &b.stmts {
+            each_use(s, &mut |u| {
+                intern.intern(u);
+            });
+            for_each_def(s, &mut |d| {
+                intern.intern(key(d));
+            });
+        }
+    }
+    let live_in = liveness(func, &intern).0;
     let Some(entry) = live_in.get(&first.start) else {
         return Vec::new();
     };
     ARG_REGS
         .iter()
         .chain(FLOAT_ARG_REGS.iter())
-        .filter(|r| entry.contains(**r))
+        .filter(|r| intern.get(r).is_some_and(|id| entry.contains(id)))
         .map(|r| r.to_string())
         .collect()
 }
@@ -659,7 +740,7 @@ fn normalize_returns(func: &mut LiftedFunction) {
 // Copy / expression propagation (single use, within a block)
 // ---------------------------------------------------------------------------
 
-fn propagate(stmts: &mut Vec<Stmt>, live_out: &HashSet<String>) -> bool {
+fn propagate(stmts: &mut Vec<Stmt>, live_out: Option<&Bits>, intern: &Interner) -> bool {
     let mut changed = false;
     let mut i = 0;
     while i < stmts.len() {
@@ -674,7 +755,7 @@ fn propagate(stmts: &mut Vec<Stmt>, live_out: &HashSet<String>) -> bool {
             _ => None,
         };
         if let Some((reg, val)) = candidate {
-            if let Some(u) = single_use(stmts, i, &reg, &val, live_out) {
+            if let Some(u) = single_use(stmts, i, &reg, &val, live_out, intern) {
                 subst_stmt(&mut stmts[u], &reg, &val);
                 stmts.remove(i);
                 changed = true;
@@ -694,7 +775,8 @@ fn single_use(
     def: usize,
     reg: &str,
     val: &Expr,
-    live_out: &HashSet<String>,
+    live_out: Option<&Bits>,
+    intern: &Interner,
 ) -> Option<usize> {
     let mut inputs = Vec::new();
     collect_regs(val, &mut inputs);
@@ -732,7 +814,8 @@ fn single_use(
     if limit < stmts.len() {
         return None; // not proven dead past the window
     }
-    if live_out.contains(reg) {
+    let live = live_out.is_some_and(|lo| intern.get(reg).is_some_and(|id| lo.contains(id)));
+    if live {
         return None;
     }
     found
@@ -746,28 +829,33 @@ fn is_call_expr(e: &Expr) -> bool {
 // Dead-store elimination (uses global liveness)
 // ---------------------------------------------------------------------------
 
-fn dce(stmts: &mut Vec<Stmt>, live_out: &HashSet<String>) -> bool {
+fn dce(stmts: &mut Vec<Stmt>, live_out: Option<&Bits>, intern: &Interner) -> bool {
     // live-after for each statement, computed backward from live_out.
     let n = stmts.len();
     let mut dead = vec![false; n];
-    let mut live = live_out.clone();
+    let mut live = live_out.cloned().unwrap_or_else(|| Bits::new(intern.len()));
     for i in (0..n).rev() {
         if let Stmt::Assign {
             dst: Expr::Reg(r), ..
         } = &stmts[i]
         {
             let k = key(r);
-            if !live.contains(k) && k != "?" && k != "rsp" {
+            let live_k = intern.get(k).is_some_and(|id| live.contains(id));
+            if !live_k && k != "?" && k != "rsp" {
                 // A dead assignment neither defines nor reads anything.
                 dead[i] = true;
                 continue;
             }
         }
         for_each_def(&stmts[i], &mut |d| {
-            live.remove(d);
+            if let Some(id) = intern.get(key(d)) {
+                live.remove(id);
+            }
         });
         each_use(&stmts[i], &mut |u| {
-            live.insert(u.to_string());
+            if let Some(id) = intern.get(u) {
+                live.insert(id);
+            }
         });
     }
     if !dead.iter().any(|d| *d) {
@@ -786,23 +874,29 @@ fn dce(stmts: &mut Vec<Stmt>, live_out: &HashSet<String>) -> bool {
 // Global liveness (backward dataflow over the block CFG)
 // ---------------------------------------------------------------------------
 
-type LiveSets = HashMap<u64, HashSet<String>>;
+type LiveSets = HashMap<u64, Bits>;
 
-/// (live-in, live-out) per block.
-fn liveness(func: &LiftedFunction) -> (LiveSets, LiveSets) {
+/// (live-in, live-out) per block, as bitsets over interned register ids. A key
+/// not in the interner is not live anywhere, so it is ignored.
+fn liveness(func: &LiftedFunction, intern: &Interner) -> (LiveSets, LiveSets) {
+    let n = intern.len();
     let mut use_b: LiveSets = HashMap::new();
     let mut def_b: LiveSets = HashMap::new();
     for b in &func.blocks {
-        let mut used = HashSet::new();
-        let mut defined: HashSet<String> = HashSet::new();
+        let mut used = Bits::new(n);
+        let mut defined = Bits::new(n);
         for s in &b.stmts {
             each_use(s, &mut |u| {
-                if !defined.contains(u) {
-                    used.insert(u.to_string());
+                if let Some(id) = intern.get(u) {
+                    if !defined.contains(id) {
+                        used.insert(id);
+                    }
                 }
             });
             for_each_def(s, &mut |d| {
-                defined.insert(d.to_string());
+                if let Some(id) = intern.get(key(d)) {
+                    defined.insert(id);
+                }
             });
         }
         use_b.insert(b.start, used);
@@ -812,25 +906,24 @@ fn liveness(func: &LiftedFunction) -> (LiveSets, LiveSets) {
     let mut live_in: LiveSets = HashMap::new();
     let mut live_out: LiveSets = HashMap::new();
     for b in &func.blocks {
-        live_in.insert(b.start, HashSet::new());
-        live_out.insert(b.start, HashSet::new());
+        live_in.insert(b.start, Bits::new(n));
+        live_out.insert(b.start, Bits::new(n));
     }
 
     let mut changed = true;
     while changed {
         changed = false;
         for b in func.blocks.iter().rev() {
-            let mut out = HashSet::new();
+            let mut out = Bits::new(n);
             for s in &b.succ {
                 if let Some(li) = live_in.get(s) {
-                    out.extend(li.iter().cloned());
+                    out.union(li);
                 }
             }
+            // live_in = use ∪ (live_out − def)
             let mut inn = use_b[&b.start].clone();
-            for r in out.iter() {
-                if !def_b[&b.start].contains(r) {
-                    inn.insert(r.clone());
-                }
+            for (word, (&o, &d)) in inn.w.iter_mut().zip(out.w.iter().zip(&def_b[&b.start].w)) {
+                *word |= o & !d;
             }
             if live_out[&b.start] != out {
                 live_out.insert(b.start, out);
