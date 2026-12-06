@@ -468,6 +468,13 @@ pub fn native_functions(bin: &Binary, func_starts: &HashSet<u64>) -> Vec<(u64, S
                 if !func_starts.contains(&f) || !mem.is_data(n) {
                     return None;
                 }
+                // `FClassFunctionLinkInfo` arrays are `{ &Z_Construct_UFunction_X, "X" }`,
+                // so entry i's name sits right before entry i+1's pointer and reads as a
+                // `{ name, fn }` pair. The pointer is then a lazy UFunction getter, which
+                // an exec thunk never is.
+                if is_lazy_getter(mem, f) {
+                    return None;
+                }
                 mem.ident(n).map(|name| (f, format!("exec{name}")))
             })
         })
@@ -475,6 +482,27 @@ pub fn native_functions(bin: &Binary, func_starts: &HashSet<u64>) -> Vec<(u64, S
     natives.sort_unstable();
     natives.dedup_by_key(|(f, _)| *f);
     natives
+}
+
+/// `static T* P; if (!P) Construct(&P, ...); return P;` opens with
+/// `mov rax, [rip+P]` then `test rax, rax`, after an optional `sub rsp, N`.
+/// Every `Z_Construct_*` getter UHT emits has that shape.
+fn is_lazy_getter(mem: &Mem, va: u64) -> bool {
+    let Some(bytes) = mem.bin.bytes_at(va, 24) else {
+        return false;
+    };
+    let mut dec = Decoder::with_ip(mem.bin.arch.bitness(), bytes, va, DecoderOptions::NONE);
+    let mut a = dec.decode();
+    if a.mnemonic() == Mnemonic::Sub && a.op0_register() == Register::RSP {
+        a = dec.decode();
+    }
+    let b = dec.decode();
+    a.mnemonic() == Mnemonic::Mov
+        && a.op0_register() == Register::RAX
+        && a.is_ip_rel_memory_operand()
+        && b.mnemonic() == Mnemonic::Test
+        && b.op0_register() == Register::RAX
+        && b.op1_register() == Register::RAX
 }
 
 /// Direct jmp/call targets in the first `span` bytes of code at `va`.

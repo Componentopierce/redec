@@ -145,8 +145,8 @@ redec ue <binary> --json ue.json     # everything as JSON
 ```
 
 Measured 2026-12-05 on `Hunger-Win64-Shipping.exe` (182 MB, UE5): 6,078 classes
-(1,222 with a size), 6,035 structs, 42,448 properties and 24,503 native functions
-in 0.35 s. From its header:
+(1,222 with a size), 6,035 structs, 42,448 properties and 12,412 native functions
+in 0.32 s (native count re-measured 2026-12-06 after a naming fix). From its header:
 
 ```c
 class ACharacter {  // 40 properties, size 0x650, record 0x148778560

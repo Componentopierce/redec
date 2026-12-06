@@ -185,7 +185,7 @@ fn resolve(prog: &Program, target: &str) -> Result<u64> {
     if let Some(sym) = prog.bin.symbols.iter().find(|s| s.name == t) {
         return Ok(sym.va);
     }
-    if let Some(f) = prog.funcs.iter().find(|f| f.display_name() == t) {
+    if let Some(f) = prog.funcs.iter().find(|f| f.display_name() == t || prog.name_of(f.va) == t) {
         return Ok(f.va);
     }
     Err(anyhow!("could not resolve '{target}'"))
@@ -218,7 +218,7 @@ fn functions(binary: &PathBuf, limit: usize) -> Result<()> {
     println!("{} functions (showing {}):", p.funcs.len(), p.funcs.len().min(limit));
     for f in p.funcs.iter().take(limit) {
         let size = if f.end > f.va { f.end - f.va } else { 0 };
-        println!("  {:#012x}  {:>7}  {}", f.va, size, f.display_name());
+        println!("  {:#012x}  {:>7}  {}", f.va, size, p.name_of(f.va));
     }
     Ok(())
 }
