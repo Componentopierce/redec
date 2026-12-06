@@ -5,6 +5,15 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="media/redec-demo.mp4"><img alt="redec demo video, 66 seconds" src="media/redec-demo.png" width="760"></a>
+</p>
+<p align="center"><sub>
+  66 s demo (click to play): a 31 MB game and Epic's UE 5.6 binary decompiled whole, a UE class layout
+  read with no game running, and a fresh Claude session driving redec over MCP. Real runs from
+  2026-12-06; the sped-up parts say so on screen.
+</sub></p>
+
 redec decompiles x86 and x64 Windows binaries to pseudo-C, every function at once,
 in seconds. It is written from scratch in Rust and built to run headless:
 
