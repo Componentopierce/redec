@@ -115,6 +115,73 @@ pub(crate) fn collect_regs(e: &Expr, out: &mut Vec<String>) {
     }
 }
 
+/// Visit every register in `e` without allocating (collect_regs' counterpart).
+fn each_reg(e: &Expr, f: &mut dyn FnMut(&str)) {
+    match e {
+        Expr::Reg(r) => f(r),
+        Expr::Mem { addr, .. } => each_reg(addr, f),
+        Expr::Bin { l, r, .. } => {
+            each_reg(l, f);
+            each_reg(r, f);
+        }
+        Expr::Un { e, .. } | Expr::LNot(e) => each_reg(e, f),
+        Expr::Call { target, .. } => each_reg(target, f),
+        Expr::Field { base, .. } => each_reg(base, f),
+        Expr::Ternary { cond, a, b } => {
+            each_reg(cond, f);
+            each_reg(a, f);
+            each_reg(b, f);
+        }
+        _ => {}
+    }
+}
+
+/// Visit every register a statement reads, canonicalized, without allocating.
+/// Mirrors [`stmt_uses`] exactly.
+fn each_use(s: &Stmt, f: &mut dyn FnMut(&str)) {
+    let mut g = |r: &str| f(key(r));
+    match s {
+        Stmt::Assign { dst, src } => {
+            match dst {
+                Expr::Mem { addr, .. } => each_reg(addr, &mut g),
+                Expr::Reg(r) if is_partial_reg(r) => g(r),
+                _ => {}
+            }
+            each_reg(src, &mut g);
+        }
+        Stmt::Store { addr, src, .. } => {
+            each_reg(addr, &mut g);
+            each_reg(src, &mut g);
+        }
+        Stmt::Call { target, args, .. } => {
+            each_reg(target, &mut g);
+            for a in args {
+                each_reg(a, &mut g);
+            }
+        }
+        Stmt::Branch { cond, .. } => each_reg(cond, &mut g),
+        Stmt::Switch { value, .. } => each_reg(value, &mut g),
+        Stmt::Return(Some(e)) => each_reg(e, &mut g),
+        Stmt::Asm { uses, .. } => {
+            for u in uses {
+                g(u);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// How many times `reg` (already canonical) is read by `s`.
+fn count_uses(s: &Stmt, reg: &str) -> usize {
+    let mut n = 0;
+    each_use(s, &mut |r| {
+        if r == reg {
+            n += 1;
+        }
+    });
+    n
+}
+
 pub(crate) fn contains_mem(e: &Expr) -> bool {
     match e {
         Expr::Mem { .. } => true,
@@ -637,7 +704,7 @@ fn single_use(
 
     let mut found = None;
     for (j, s) in stmts.iter().enumerate().take(limit).skip(def + 1) {
-        let n = stmt_uses(s).iter().filter(|u| u.as_str() == reg).count();
+        let n = count_uses(s, reg);
         if n > 0 {
             let partial_self = matches!(s, Stmt::Assign { dst: Expr::Reg(r), .. }
                 if is_partial_reg(r) && key(r) == reg);
@@ -699,7 +766,9 @@ fn dce(stmts: &mut Vec<Stmt>, live_out: &HashSet<String>) -> bool {
         for_each_def(&stmts[i], &mut |d| {
             live.remove(d);
         });
-        live.extend(stmt_uses(&stmts[i]));
+        each_use(&stmts[i], &mut |u| {
+            live.insert(u.to_string());
+        });
     }
     if !dead.iter().any(|d| *d) {
         return false;
@@ -727,11 +796,11 @@ fn liveness(func: &LiftedFunction) -> (LiveSets, LiveSets) {
         let mut used = HashSet::new();
         let mut defined: HashSet<String> = HashSet::new();
         for s in &b.stmts {
-            for u in stmt_uses(s) {
-                if !defined.contains(&u) {
-                    used.insert(u);
+            each_use(s, &mut |u| {
+                if !defined.contains(u) {
+                    used.insert(u.to_string());
                 }
-            }
+            });
             for_each_def(s, &mut |d| {
                 defined.insert(d.to_string());
             });
