@@ -273,8 +273,10 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
         .collect();
 
     // 3. Struct records (FStructParams, 5.3+):
-    //    +0 NameUTF8  +8 PropertyArray|0  +16 NumProperties u16  +18 SizeOf u16
-    //    +20 AlignOf u16  +24 ObjectFlags  +28 StructFlags  +32 Outer  +40 Super|0  +48 StructOps|0
+    //    +0 Outer  +8 Super|0  +16 StructOps|0  +24 NameUTF8  +32 PropertyArray|0
+    //    +40 NumProperties u16  +42 SizeOf u16  +44 AlignOf u16  +48 ObjectFlags  +52 StructFlags
+    //    The record starts at Outer: Z_Construct_UScriptStruct_X loads that
+    //    address, so struct properties resolve their type through it.
     struct RawStruct {
         record: u64,
         name: String,
@@ -286,24 +288,24 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
         .flat_map_iter(|&(base, d)| {
             let (mem, is_list) = (&mem, &is_list);
             (0..d.len().saturating_sub(56)).step_by(8).filter_map(move |o| {
-                let (outer, sup, ops) = (rd(d, o + 32), rd(d, o + 40), rd(d, o + 48));
+                let (outer, sup, ops) = (rd(d, o), rd(d, o + 8), rd(d, o + 16));
                 if !mem.is_code(outer) || (sup != 0 && !mem.is_code(sup)) || (ops != 0 && !mem.is_code(ops)) {
                     return None;
                 }
-                let align = u16::from_le_bytes([d[o + 20], d[o + 21]]);
+                let align = u16::from_le_bytes([d[o + 44], d[o + 45]]);
                 if !matches!(align, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
                     return None;
                 }
-                let pa = rd(d, o + 8);
-                let np = u16::from_le_bytes([d[o + 16], d[o + 17]]) as usize;
+                let pa = rd(d, o + 32);
+                let np = u16::from_le_bytes([d[o + 40], d[o + 41]]) as usize;
                 if (np == 0) != (pa == 0) || (np > 0 && !is_list(pa, np)) {
                     return None;
                 }
-                let name = mem.ident(rd(d, o))?;
+                let name = mem.ident(rd(d, o + 24))?;
                 Some(RawStruct {
                     record: base + o as u64,
                     name,
-                    size: u16::from_le_bytes([d[o + 18], d[o + 19]]) as u32,
+                    size: u16::from_le_bytes([d[o + 42], d[o + 43]]) as u32,
                     props: (pa, np),
                 })
             })
