@@ -44,19 +44,38 @@ pub fn default_backend(arch: Arch) -> Box<dyn Disassembler> {
 
 /// Full single-function decompile: CFG -> IR -> dataflow -> structured pseudo-C.
 /// Pass `&Resolver::none()` to skip string/name resolution.
+/// Above this many basic blocks a function gets goto-form C only: dataflow
+/// cleanup and structuring grow much faster than linearly, and obfuscated
+/// code (flattened or jump-chained functions of 0x100000+ bytes) would stall a
+/// whole-binary run on one function.
+pub const MAX_STRUCTURED_BLOCKS: usize = 5000;
+
 pub fn decompile_function(bin: &Binary, f: &Function, res: &resolve::Resolver) -> DecompiledFunction {
     let cfg = cfg::build_fast(bin, f);
+    let huge = cfg.blocks.len() > MAX_STRUCTURED_BLOCKS;
     let mut lifted = lift::lift_function(bin, &cfg, res);
-    dataflow::optimize(&mut lifted);
+    if !huge {
+        dataflow::optimize(&mut lifted);
+    }
     let tinfo = types::analyze(&mut lifted);
     let name = res
         .name_at(f.va)
         .map(|s| s.to_string())
         .unwrap_or_else(|| f.display_name());
     let pseudo = emit::pseudo_c(&name, &lifted, &tinfo);
-    let (structured, unplaced) = structure::structured_c(&name, &lifted, &tinfo);
+    let (structured, unplaced) = if huge {
+        (pseudo.clone(), 0)
+    } else {
+        structure::structured_c(&name, &lifted, &tinfo)
+    };
     let signature = tinfo.signature(&name);
     let mut limitations = lifted.limitations.clone();
+    if huge {
+        limitations.push(format!(
+            "{} blocks (over {MAX_STRUCTURED_BLOCKS}): dataflow cleanup and structuring skipped, goto form shown",
+            cfg.blocks.len()
+        ));
+    }
     if unplaced > 0 {
         limitations.push(format!("{unplaced} block(s) placed outside the structure"));
     }
