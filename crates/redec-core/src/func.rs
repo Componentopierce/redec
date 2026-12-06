@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// Range searched when a function has no known end.
 const UNKNOWN_FN_CAP: u64 = 0x4000;
 
+/// Longest extent given to a function found without a .pdata entry in a binary
+/// that has an exception table (see `discover_with`).
+const INFERRED_FN_CAP: u64 = 0x10000;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Function {
     pub va: u64,
@@ -129,6 +133,12 @@ pub fn discover_with(
     }
 
     // Fill unknown ends from the next function or chunk start in the section.
+    // With an exception table, a function that has no entry in it never moves
+    // the stack pointer (x64 requires unwind data for that), so it is a leaf or
+    // protector code and not megabytes long: cap it. Without the cap, a stub in
+    // a region with no other known starts swallowed everything up to the next
+    // one (3.5 MB in a ModernWarfare dump) and stalled decompilation.
+    let cap_inferred = !bin.pdata.is_empty();
     let mut bounds: BTreeSet<u64> = fns.keys().copied().collect();
     bounds.extend(bin.pdata.iter().map(|&(s, _)| s));
     for (&va, f) in fns.iter_mut() {
@@ -141,6 +151,9 @@ pub fn discover_with(
                 (None, Some(e)) => e,
                 (None, None) => 0,
             };
+            if cap_inferred && f.end > va + INFERRED_FN_CAP {
+                f.end = va + INFERRED_FN_CAP;
+            }
         }
     }
 
