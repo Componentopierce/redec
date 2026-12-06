@@ -108,7 +108,9 @@ What the runs showed:
 Game builds wrapped in a protector: renamed sections, the exception table moved
 out of `.pdata`, a second code section full of obfuscation, and single functions
 of 0x100000+ bytes threaded with jumps. Measured 2026-12-05 on 16 cores with other
-work using 57 to 87% of the CPU. The files were only read, never run.
+work using 57 to 87% of the CPU. The files were only read, never run. The last
+column is [fast-decomp](https://github.com/DimitriFourny/fast-decomp), run on the
+same files for comparison.
 
 | Binary | Size | Exception-table functions | redec functions | redec full decompile | fast-decomp full decompile |
 |---|---|---|---|---|---|
@@ -402,6 +404,16 @@ servers:
 - **[ghidra-headless-mcp](https://github.com/mrphrazer/ghidra-headless-mcp)** by
   Tim Blazytko (mrphrazer), GPL-2.0. Headless Ghidra over MCP through PyGhidra:
   program sessions, decompiles, types, and scripts.
+
+### fast-decomp
+
+- **[fast-decomp](https://github.com/DimitriFourny/fast-decomp)** by Dimitri
+  Fourny and contributors (MIT): a static decompiler for whole x86-64 PE and ELF
+  programs, also in Rust, with its own MCP server. It is the decompiler redec is
+  measured against. Its function counts and whole-program speed on the same game
+  binaries set the targets for redec's function discovery, its handling of
+  protected dumps, and the dataflow rework. The two run side by side over MCP. redec
+  contains none of its code.
 
 ### Libraries
 
