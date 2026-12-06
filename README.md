@@ -148,7 +148,7 @@ Measured 2026-12-05 on `Hunger-Win64-Shipping.exe` (182 MB, UE5): 6,078 classes,
 header:
 
 ```c
-class ACharacter {  // 40 properties, record 0x148778560
+class ACharacter {  // 40 properties, size 0x650, record 0x148778560
     /* 0x0330 */ USkeletalMeshComponent* Mesh;
     /* 0x0338 */ UCharacterMovementComponent* CharacterMovement;
     /* 0x0340 */ UCapsuleComponent* CapsuleComponent;
@@ -182,7 +182,10 @@ thunks show up by name (`execSetMaxNumIterations` instead of `sub_142427f00`) in
 
 Limits: only the UE 5.3+ table layouts are parsed so far. Blueprint-only classes
 live in the game's `.pak` files, not the executable, so they are not listed. Class
-records do not store a class's size (structs do).
+records do not store a class's size; redec takes it from the class's own bool
+properties, whose records carry the owner's size. That covers classes with at least
+one bool (1,222 of 6,078 on Hunger). On structs, where the size is known, that value
+matched all 1,309 times.
 
 ## Which Claude model
 

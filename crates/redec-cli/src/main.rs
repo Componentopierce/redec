@@ -299,6 +299,13 @@ fn ue(binary: &PathBuf, class: Option<String>, out: Option<PathBuf>, json: Optio
         info.property_records,
         t.elapsed().as_secs_f64()
     );
+    let sized = info.classes.iter().filter(|c| c.size.is_some()).count();
+    println!(
+        "class sizes: {sized} of {} (from bool records; checked on structs: {} of {} match SizeOf)",
+        info.classes.len(),
+        info.size_checks.0,
+        info.size_checks.1
+    );
     if let Some(q) = class {
         let hits = info.find(&q);
         println!("{} matching \"{q}\"", hits.len());

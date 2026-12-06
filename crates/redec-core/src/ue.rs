@@ -49,6 +49,9 @@ pub struct UeInfo {
     /// (thunk address, `exec<Name>`) from the name -> native function tables.
     pub native_functions: Vec<(u64, String)>,
     pub property_records: usize,
+    /// (structs whose bool SizeOfOuter matched their SizeOf, structs checked):
+    /// how far the class sizes taken from bool records can be trusted.
+    pub size_checks: (usize, usize),
 }
 
 impl UeInfo {
@@ -90,6 +93,8 @@ struct RawProp {
     flags: u64,
     /// The qwords after the base record: class/struct/enum/setter function.
     tail: [u64; 2],
+    /// Bool records only: SizeOfOuter (u32 at +52), the owner's sizeof.
+    outer_size: u32,
 }
 
 struct Mem<'a> {
@@ -222,6 +227,11 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
                         array_dim,
                         flags: rd(d, o + 16),
                         tail: [rd(d, o + 56), rd(d, o + 64)],
+                        outer_size: if gen & 0x3f == BOOL as u64 {
+                            u32::from_le_bytes(d[o + 52..o + 56].try_into().unwrap())
+                        } else {
+                            0
+                        },
                     },
                 ))
             })
@@ -393,16 +403,34 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
         property_records: props.len(),
         ..Default::default()
     };
+    // Classes do not store their size, but every bool record stores its owner's
+    // (SizeOfOuter): take the most common non-zero value in the class's own list.
+    let outer_size = |pa: u64, np: usize| -> Option<u32> {
+        let mut seen: HashMap<u32, usize> = HashMap::new();
+        for k in 0..np {
+            if let Some(p) = mem.u64(pa + 8 * k as u64).and_then(|p| props.get(&p)) {
+                if p.outer_size != 0 {
+                    *seen.entry(p.outer_size).or_default() += 1;
+                }
+            }
+        }
+        seen.into_iter().max_by_key(|&(_, n)| n).map(|(s, _)| s)
+    };
     out.classes = named_classes
         .par_iter()
         .map(|(c, n)| UeType {
             name: n.clone(),
             is_struct: false,
-            size: None,
+            size: outer_size(c.props.0, c.props.1),
             record: c.record,
             properties: build(c.props.0, c.props.1),
         })
         .collect();
+    // Cross-check: for structs the bool records' SizeOfOuter must match SizeOf.
+    out.size_checks = structs
+        .iter()
+        .filter_map(|s| outer_size(s.props.0, s.props.1).map(|o| (o == s.size) as usize))
+        .fold((0, 0), |(ok, n), m| (ok + m, n + 1));
     out.structs = structs
         .par_iter()
         .map(|s| UeType {
