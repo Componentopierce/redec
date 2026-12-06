@@ -182,8 +182,7 @@ thunks show up by name (`execSetMaxNumIterations` instead of `sub_142427f00`) in
 
 Limits: only the UE 5.3+ table layouts are parsed so far. Blueprint-only classes
 live in the game's `.pak` files, not the executable, so they are not listed. Class
-records do not store a class's size (structs do). About one bool in five has no
-stored offset and no setter redec can read, and prints `?`.
+records do not store a class's size (structs do).
 
 ## Which Claude model
 

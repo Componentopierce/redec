@@ -556,19 +556,63 @@ fn bool_location(p: &RawProp, mem: &Mem) -> (Option<u32>, Option<u8>) {
         }
         let Some(bytes) = mem.bin.bytes_at(f, 32) else { continue };
         let mut dec = Decoder::with_ip(mem.bin.arch.bitness(), bytes, f, DecoderOptions::NONE);
+        // Immediates loaded into registers, for `mov eax, 80h; or [rcx+20h], ax`.
+        let mut regs: HashMap<Register, u64> = HashMap::new();
         while dec.can_decode() {
             let i = dec.decode();
+            if i.mnemonic() == Mnemonic::Mov && i.op0_kind() == OpKind::Register && i.op1_kind() != OpKind::Register && i.op1_kind() != OpKind::Memory {
+                regs.insert(i.op0_register().full_register(), i.immediate(1));
+                continue;
+            }
+            if i.mnemonic() == Mnemonic::Or
+                && i.op0_kind() == OpKind::Memory
+                && i.memory_base() == Register::RCX
+                && i.memory_index() == Register::None
+                && i.op1_kind() == OpKind::Register
+            {
+                if let Some(&v) = regs.get(&i.op1_register().full_register()) {
+                    let width = i.memory_size().size() as u32;
+                    let value = v & if width >= 8 { u64::MAX } else { (1u64 << (width * 8)) - 1 };
+                    if value != 0 {
+                        let byte = value.trailing_zeros() / 8;
+                        let off = i.memory_displacement64() as u32;
+                        return (Some(off + byte), Some((value >> (byte * 8)) as u8));
+                    }
+                }
+            }
+            // `or byte [rcx+off], mask` for a bitfield, `mov byte [rcx+off], 1` for
+            // a plain bool. The compiler also widens bitfield writes to a word or
+            // dword (`or dword [rcx+380h], 4`), so take any width and turn the
+            // mask into the byte that holds the bit.
+            let imm = matches!(
+                i.op1_kind(),
+                OpKind::Immediate8
+                    | OpKind::Immediate8to16
+                    | OpKind::Immediate8to32
+                    | OpKind::Immediate8to64
+                    | OpKind::Immediate16
+                    | OpKind::Immediate32
+                    | OpKind::Immediate32to64
+            );
             if matches!(i.mnemonic(), Mnemonic::Or | Mnemonic::Mov)
                 && i.op0_kind() == OpKind::Memory
                 && i.memory_base() == Register::RCX
                 && i.memory_index() == Register::None
-                && i.memory_size().size() == 1
-                && i.op1_kind() == OpKind::Immediate8
+                && matches!(i.memory_size().size(), 1 | 2 | 4 | 8)
+                && imm
             {
                 let off = i.memory_displacement64() as u32;
-                let mask = i.immediate8();
-                let bit = (i.mnemonic() == Mnemonic::Or).then_some(mask);
-                return (Some(off), bit);
+                let width = i.memory_size().size() as u32;
+                let value = i.immediate(1) & if width == 8 { u64::MAX } else { (1u64 << (width * 8)) - 1 };
+                if i.mnemonic() == Mnemonic::Mov {
+                    return (Some(off), None);
+                }
+                if value == 0 {
+                    break;
+                }
+                let byte = value.trailing_zeros() / 8;
+                let mask = (value >> (byte * 8)) as u8;
+                return (Some(off + byte), Some(mask));
             }
             if i.mnemonic() == Mnemonic::Ret {
                 break;
