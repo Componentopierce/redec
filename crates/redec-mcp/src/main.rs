@@ -81,8 +81,8 @@ fn tool_list() -> Value {
         },
         {
             "name": "redec_strings",
-            "description": "List extracted strings with addresses.",
-            "inputSchema": { "type": "object", "properties": { "path": path, "limit": { "type": "integer" } }, "required": ["path"] }
+            "description": "List extracted strings with addresses. Pass filter to keep only strings containing that text (case-insensitive), then redec_xref an address to find the code that uses it.",
+            "inputSchema": { "type": "object", "properties": { "path": path, "filter": { "type": "string", "description": "Keep only strings containing this text, case-insensitive" }, "limit": { "type": "integer" } }, "required": ["path"] }
         },
         {
             "name": "redec_callers",
@@ -133,7 +133,8 @@ fn handle_call(id: Option<Value>, req: &Value, cache: &mut HashMap<String, Progr
         },
         "redec_strings" => {
             let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(100) as usize;
-            strings_text(prog, limit)
+            let filter = args.get("filter").and_then(|f| f.as_str()).unwrap_or("");
+            strings_text(prog, filter, limit)
         }
         "redec_callers" => match resolve(prog, arg_target(&args)) {
             Some(va) => {
@@ -237,9 +238,19 @@ fn xref_text(prog: &Program, va: u64) -> String {
     s
 }
 
-fn strings_text(prog: &Program, limit: usize) -> String {
-    let mut s = format!("{} strings:\n", prog.strings.len());
-    for e in prog.strings.iter().take(limit) {
+fn strings_text(prog: &Program, filter: &str, limit: usize) -> String {
+    let needle = filter.to_lowercase();
+    let hits: Vec<_> = prog
+        .strings
+        .iter()
+        .filter(|e| needle.is_empty() || e.text.to_lowercase().contains(&needle))
+        .collect();
+    let mut s = if needle.is_empty() {
+        format!("{} strings:\n", prog.strings.len())
+    } else {
+        format!("{} of {} strings contain {:?}:\n", hits.len(), prog.strings.len(), filter)
+    };
+    for e in hits.into_iter().take(limit) {
         s.push_str(&format!("{:#x}\t{:?}\n", e.va, e.text));
     }
     s

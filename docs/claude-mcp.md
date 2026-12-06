@@ -113,7 +113,7 @@ xrefs 10039
 | `redec_xref` | `path`, `target` | code references to an address (call/jump/data) |
 | `redec_callers` | `path`, `target` | functions that call the target |
 | `redec_callees` | `path`, `target` | functions the target calls |
-| `redec_strings` | `path`, `limit` (100) | strings with addresses |
+| `redec_strings` | `path`, `filter`, `limit` (100) | strings with addresses; `filter` keeps those containing the text (case-insensitive) |
 | `redec_imports` | `path` | IAT slot, module, import name or ordinal |
 
 `target` is a hex address (`0x140001000` or `140001000`) or a symbol name.
