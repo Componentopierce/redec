@@ -149,7 +149,9 @@ impl<'a> Mem<'a> {
             if i.is_ip_rel_memory_operand() {
                 out.push(i.ip_rel_memory_address());
             }
-            if i.mnemonic() == Mnemonic::Ret {
+            // Stop at the function's end: these helpers are tiny and sit back
+            // to back, so reading on would pick up the next one's references.
+            if matches!(i.mnemonic(), Mnemonic::Ret | Mnemonic::Jmp | Mnemonic::Int3) {
                 break;
             }
         }
@@ -311,52 +313,52 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
         return None;
     }
 
-    // 4. Class names. Registration entries hold three code pointers (one is the
-    //    class's StaticClass), then the wide name, then a pointer to its info.
-    let mut by_code: HashMap<u64, String> = HashMap::new();
-    for &(base, d) in &slots {
-        for o in (0..d.len().saturating_sub(40)).step_by(8) {
-            let (c1, c2, c3, nm, info) = (rd(d, o), rd(d, o + 8), rd(d, o + 16), rd(d, o + 24), rd(d, o + 32));
-            if mem.is_code(c1) && mem.is_code(c2) && mem.is_code(c3) && bin.section_at(info).is_some() && !mem.is_code(info) {
-                if let Some(w) = mem.wide_ident(nm) {
-                    for c in [c1, c2, c3] {
-                        by_code.entry(c).or_insert_with(|| w.clone());
-                    }
+    // 4. Class names. Registration entries (FClassRegisterCompiledInInfo) are
+    //    { OuterRegister = Z_Construct_UClass_X, InnerRegister = StaticClass,
+    //      Name (wide, prefixed), Info = &Z_Registration_Info_UClass_X, Version }.
+    //    Z_Construct_UClass_X loads its own class record, so the record -> name
+    //    link is read from code, not guessed. Info is the fallback key: each
+    //    class's StaticClass reads its own registration-info block.
+    let records: HashSet<u64> = classes.iter().map(|c| c.record).collect();
+    let entries: Vec<(u64, u64, String)> = slots
+        .par_iter()
+        .flat_map_iter(|&(_, d)| {
+            let mem = &mem;
+            (0..d.len().saturating_sub(32)).step_by(8).filter_map(move |o| {
+                let (outer, inner, nm, info) = (rd(d, o), rd(d, o + 8), rd(d, o + 16), rd(d, o + 24));
+                if !mem.is_code(outer) || !mem.is_code(inner) || mem.is_code(info) || mem.bin.section_at(info).is_none() {
+                    return None;
                 }
-            }
-            let _ = base;
+                mem.wide_ident(nm).map(|w| (outer, info, w))
+            })
+        })
+        .collect();
+    let mut rec_name: HashMap<u64, String> = HashMap::new();
+    let mut info_name: HashMap<u64, String> = HashMap::new();
+    for (outer, info, w) in &entries {
+        info_name.entry(*info).or_insert_with(|| w.clone());
+        if let Some(r) = mem.rip_targets(*outer, 256).into_iter().find(|t| records.contains(t)) {
+            rec_name.entry(r).or_insert_with(|| w.clone());
         }
     }
-    let class_name = |nr: u64| -> Option<String> {
-        if let Some(n) = by_code.get(&nr) {
+    // Fallback for records no Z_Construct pointed at: the registration-info
+    // block NoRegister reads (it inlines StaticClass), or the one read by the
+    // StaticClass it jumps to. Info is a struct, so a read may land 0..16 in.
+    let by_info = |f: u64| -> Option<String> {
+        mem.rip_targets(f, 256).into_iter().find_map(|t| {
+            (0..=16u64).step_by(8).find_map(|k| info_name.get(&t.wrapping_sub(k)).cloned())
+        })
+    };
+    let class_name = |c: &RawClass| -> Option<String> {
+        if let Some(n) = rec_name.get(&c.record) {
             return Some(n.clone());
         }
-        // NoRegister usually tail-calls StaticClass, or inlines it.
-        let targets = branch_targets(&mem, nr, 32);
-        for t in &targets {
-            if let Some(n) = by_code.get(t) {
-                return Some(n.clone());
-            }
-        }
-        // Inlined StaticClass: GetPrivateStaticClassBody(Package, TEXT("UName") + 1, ...)
-        for t in mem.rip_targets(nr, 400) {
-            for back in [2u64, 0] {
-                if let Some(w) = mem.wide_ident(t.wrapping_sub(back)) {
-                    let prefixed = back == 2 && matches!(w.as_bytes()[0], b'U' | b'A' | b'F' | b'I' | b'S');
-                    if back == 0 || prefixed {
-                        if !w.starts_with("Script") {
-                            return Some(w);
-                        }
-                    }
-                }
-            }
-        }
-        None
+        by_info(c.no_register).or_else(|| branch_targets(&mem, c.no_register, 32).into_iter().take(2).find_map(by_info))
     };
     let named_classes: Vec<(RawClass, String)> = classes
         .into_par_iter()
         .map(|c| {
-            let n = class_name(c.no_register).unwrap_or_else(|| format!("UClass_{:x}", c.record));
+            let n = class_name(&c).unwrap_or_else(|| format!("UClass_{:x}", c.record));
             (c, n)
         })
         .collect();
@@ -370,7 +372,12 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
         if let Some(n) = nr_name.get(&f) {
             return Some(n.clone());
         }
-        mem.rip_targets(f, 64).into_iter().find_map(|t| struct_at.get(&t).cloned())
+        // A struct's Z_Construct loads its struct record; a class's NoRegister
+        // or StaticClass reads its registration-info block.
+        mem.rip_targets(f, 256)
+            .into_iter()
+            .find_map(|t| struct_at.get(&t).cloned())
+            .or_else(|| by_info(f))
     };
 
     let build = |pa: u64, np: usize| -> Vec<UeProperty> {
