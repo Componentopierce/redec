@@ -193,7 +193,10 @@ pub fn analyze(bin: &Binary, func_starts: &HashSet<u64>) -> Option<UeInfo> {
             let mem = &mem;
             (0..d.len().saturating_sub(72)).step_by(8).filter_map(move |o| {
                 let gen = rd(d, o + 24);
-                if gen & !0x7f_0000_007f != 0 || gen & 0x7f > 0x30 {
+                // Low 6 bits are the property type; 0x40 is a "native" flag, so
+                // mask it off before the range check or Object/Bool properties on
+                // native classes (gen 0x52, 0x4c) are wrongly dropped.
+                if gen & !0x7f_0000_007f != 0 || gen & 0x3f > 0x30 {
                     return None;
                 }
                 let array_dim = u16::from_le_bytes([d[o + 48], d[o + 49]]);
@@ -492,6 +495,11 @@ fn fold_properties(raw: &[&RawProp], mem: &Mem, type_of_func: &dyn Fn(u64) -> Op
             continue;
         }
         let p = raw[i];
+        // UHT emits a hidden byte property called UnderlyingType for every enum
+        // property; it is never a user field, so drop it from the member list.
+        if p.name == "UnderlyingType" {
+            continue;
+        }
         let type_name = match base(p) {
             MAP => {
                 let (v, k) = (i.checked_sub(2).map(|j| raw[j]), i.checked_sub(1).map(|j| raw[j]));
