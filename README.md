@@ -91,6 +91,40 @@ What the runs showed:
 - **Custom code sections are found by flag, not name.** The IL2CPP build keeps its
   code in a section called `il2cpp`; redec treats any executable section as code.
 
+## Protected binaries
+
+Game builds wrapped in a protector: renamed sections, the exception table moved
+out of `.pdata`, a second code section full of obfuscation, and single functions
+of 0x100000+ bytes threaded with jumps. Measured 2026-12-05 on 16 cores with other
+work using 57 to 87% of the CPU. The files were only read, never run.
+
+| Binary | Size | Exception-table functions | redec functions | redec full decompile | fast-decomp full decompile |
+|---|---|---|---|---|---|
+| `Skate.exe` | 163 MB | 321,013 | 467,175 | 46.3 s, 902 MB of C | not run |
+| Modern Warfare (2019) memory dump | 553 MB | 66,084 | 122,688 | 46.7 s, 620 MB of C | 102 s, 1,014,905 functions |
+| Call of Duty memory dump (2022) | 331 MB | 108,335 | 172,573 | 65.9 s, 1.05 GB of C | 58 s, 1,406,692 functions |
+
+What redec does on them:
+
+- **Finds a moved exception table.** It reads the table through the PE exception
+  directory, as Windows does. `Skate.exe` keeps its 543,450 entries in `.text1`.
+- **Ignores protector code when finding functions.** A code section with almost no
+  exception-table entries is treated as the protector's: calls inside it and
+  pointers into it are obfuscation, not function starts. In the Modern Warfare
+  dump this leaves 365 entry points in the protector's 108 MB section instead of
+  419,102 fragments.
+- **Bounds functions it found without unwind data.** On x64 any function that
+  moves the stack pointer has an exception-table entry, so the others are capped
+  at 64 KB. Before, a 103-byte stub absorbed 3.5 MB of following code.
+- **Keeps huge functions from stalling a run.** Above 5,000 basic blocks a
+  function gets goto-form C with a `// redec:` note instead of dataflow cleanup
+  and structuring. The 2022 dump's largest is 3.1 MB: 853 inlined copies of a
+  protector check.
+
+fast-decomp decompiles every jump-chained fragment in the protector sections as a
+function, which is most of its million-plus. Every exception-table function is in
+redec's list for all three.
+
 ## Which Claude model
 
 For everyday work with the redec MCP server (triage, xrefs, reading decompiled
