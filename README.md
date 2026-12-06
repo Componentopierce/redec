@@ -132,7 +132,8 @@ redec's list for all three.
 
 `redec ue` reads an Unreal Engine 5.3+ shipping executable's reflection data
 straight from the file: every native class and struct, each property's type and
-byte offset, and the names of the native functions behind UFunctions. It is the
+byte offset, struct sizes and most class sizes, and the names of the native
+functions behind UFunctions. It is the
 class and offset SDK a runtime dumper produces, without starting the game,
 injecting anything, or touching its anti-cheat.
 
@@ -143,9 +144,9 @@ redec ue <binary> --out sdk.h        # every class and struct as a C++-style hea
 redec ue <binary> --json ue.json     # everything as JSON
 ```
 
-Measured 2026-12-05 on `Hunger-Win64-Shipping.exe` (182 MB, UE5): 6,078 classes,
-6,035 structs, 42,448 properties and 24,503 native functions in 0.35 s. From its
-header:
+Measured 2026-12-05 on `Hunger-Win64-Shipping.exe` (182 MB, UE5): 6,078 classes
+(1,222 with a size), 6,035 structs, 42,448 properties and 24,503 native functions
+in 0.35 s. From its header:
 
 ```c
 class ACharacter {  // 40 properties, size 0x650, record 0x148778560
@@ -175,17 +176,30 @@ those objects, redec reads the tables:
   construct function loads that class's record, so the name is read from code, not
   guessed. Object and struct properties get their types the same way.
 - **`{ name, &execName }` tables** name the native thunk behind every UFunction.
+- **Class sizes.** Class records do not store one, but every bool property's
+  record stores its owner's size (`SizeOfOuter`), so a class with a bool of its
+  own gets an exact size. Checked on structs, where the size is known: it matched
+  1,309 of 1,309. From Hunger:
+
+  | Class | Size |
+  |---|---|
+  | `AActor` | `0x2b0` |
+  | `APawn` | `0x330` |
+  | `ACharacter` | `0x650` |
+  | `AAIController` | `0x3d0` |
+  | `APlayerController` | `0x740` |
+  | `UCharacterMovementComponent` | `0xfe0` |
+
+  The sizes line up with inheritance: `ACharacter`'s first own field, `Mesh`, sits
+  at `0x330`, `APawn`'s size. No field in a sized class lies past its size.
 
 On any binary with a `/Script/` package, the decompiler uses those tables too: the
 thunks show up by name (`execSetMaxNumIterations` instead of `sub_142427f00`) in
 `functions`, `disasm`, `decomp`, and through MCP.
 
 Limits: only the UE 5.3+ table layouts are parsed so far. Blueprint-only classes
-live in the game's `.pak` files, not the executable, so they are not listed. Class
-records do not store a class's size; redec takes it from the class's own bool
-properties, whose records carry the owner's size. That covers classes with at least
-one bool (1,222 of 6,078 on Hunger). On structs, where the size is known, that value
-matched all 1,309 times.
+live in the game's `.pak` files, not the executable, so they are not listed. A
+class with no bool property of its own has no size (4,856 of 6,078 on Hunger).
 
 ## Which Claude model
 
