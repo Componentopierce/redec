@@ -132,8 +132,8 @@ redec's list for all three.
 
 `redec ue` reads an Unreal Engine 5.3+ shipping executable's reflection data
 straight from the file: every native class and struct, each property's type and
-byte offset, struct sizes and most class sizes, and the names of the native
-functions behind UFunctions. It is the
+byte offset, struct sizes and the sizes of classes that have a bool property, and
+the names of the native functions behind UFunctions. It is the
 class and offset SDK a runtime dumper produces, without starting the game,
 injecting anything, or touching its anti-cheat.
 
