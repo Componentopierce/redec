@@ -60,7 +60,7 @@ Ghidra finishes loading. Results from 2026-11-22 to 2026-11-23 unless dated, 16 
 | Game binary | Build | Size | Functions | Result |
 |---|---|---|---|---|
 | Halo 3, `halo3.dll` | MSVC C++ | 10.6 MB | 23,805 | full decompile 1.1 s |
-| Path of Exile 2, `PathOfExile.exe` (Nov 17 client) | MSVC C++ | 78.4 MB | 112,299 | load and analysis 0.44 s, full decompile 22.8 s (4,918 fns/s), 362 MB of C; measured 2026-12-05 with a game running on the same machine. IDA's cold analysis takes 12 to 16 min |
+| Path of Exile 2, `PathOfExile.exe` (Nov 17 client) | MSVC C++ | 78.4 MB | 112,299 | load and analysis 0.44 s, full decompile 16.1 s (6,966 fns/s), 362 MB of C; measured 2026-12-05 with another process using about half the CPU. IDA's cold analysis takes 12 to 16 min |
 | Kingdom Come: Deliverance II, `WHGame.dll` | CryEngine, PGO | 85 MB | 307,574 | load and analysis 0.42 s, full decompile 44.9 s (6,853 fns/s), 469 MB of C |
 | KCD2 multiplayer mod DLL | MinGW GCC | 13.9 MB | 18,056 | full decompile 8.4 s; `bindiff` of two builds showed the sync core unchanged and only the actor loader grown |
 | Rob Run, `GameAssembly.dll` | Unity IL2CPP | 141 MB | 401,015 | full decompile in about 6 min (1,100 to 1,300 fns/s) |
@@ -73,8 +73,9 @@ What the runs showed:
   at about 1,100. IL2CPP code is full of GC write-barrier calls and null and bounds
   checks that split each function into many tiny blocks. A native C++ run in the
   same session still hit 18,600 functions/s, so the slowdown is the code, not
-  contention. The 2026-12-05 Path of Exile 2 run reached 4,918 functions/s, with a
-  game running on the same machine; it has not been rerun on an idle machine yet.
+  contention. The 2026-12-05 Path of Exile 2 runs reached 4,918 and 6,966
+  functions/s with other work on the machine; it has not been run on an idle
+  machine yet.
 - **Writing to disk dominates big dumps.** KCD2 decompiled in 46 s, but writing
   307,000 per-function files took 7.4 min. Use `decomp-all` without `--out` to
   measure, and `dump` when you want the files.
