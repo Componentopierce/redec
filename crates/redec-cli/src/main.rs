@@ -1,9 +1,69 @@
-use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand};
-use redec_core::{cfg, Program};
+use anyhow::{anyhow, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use redec_core::{cfg, parse_iat_map, DumpOptions, Layout, Program};
 use std::path::PathBuf;
 
 mod dump;
+
+/// Flags for loading a file as a process dump of a packed or protected image.
+/// Shared by the commands used to triage dumps.
+#[derive(Args, Clone, Default)]
+pub struct DumpArgs {
+    /// Treat the file as a process dump (reconstructed, not an on-disk PE).
+    /// Implied by --image-base, --layout or --iat-map.
+    #[arg(long)]
+    dump: bool,
+    /// Runtime image base the dump was captured at, hex (e.g. 0x7ff6a0000000).
+    /// Overrides the header base; IAT-map addresses are read against it.
+    #[arg(long, value_name = "HEX")]
+    image_base: Option<String>,
+    /// Section layout: `virtual` (memory image) or `file` (on-disk). Default: auto-detect.
+    #[arg(long, value_name = "virtual|file")]
+    layout: Option<String>,
+    /// Reconstructed IAT map (redec text or JSON) that names indirect calls.
+    #[arg(long, value_name = "FILE")]
+    iat_map: Option<PathBuf>,
+}
+
+impl DumpArgs {
+    fn is_dump(&self) -> bool {
+        self.dump || self.image_base.is_some() || self.layout.is_some() || self.iat_map.is_some()
+    }
+
+    fn options(&self) -> Result<DumpOptions> {
+        let image_base = match &self.image_base {
+            Some(s) => {
+                let hex = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+                Some(u64::from_str_radix(hex, 16).with_context(|| format!("bad --image-base {s}"))?)
+            }
+            None => None,
+        };
+        let layout = match self.layout.as_deref() {
+            None => None,
+            Some("virtual") | Some("mem") | Some("memory") => Some(Layout::Virtual),
+            Some("file") | Some("disk") => Some(Layout::File),
+            Some(other) => return Err(anyhow!("bad --layout {other}, expected virtual or file")),
+        };
+        let iat_map = match &self.iat_map {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .with_context(|| format!("reading IAT map {}", path.display()))?;
+                parse_iat_map(&text)?
+            }
+            None => Vec::new(),
+        };
+        Ok(DumpOptions { image_base, layout, iat_map })
+    }
+}
+
+/// Open a binary, as a dump when the dump flags ask for it, else normally.
+fn open(binary: &PathBuf, args: &DumpArgs) -> Result<Program> {
+    if args.is_dump() {
+        Program::load_dump(binary, &args.options()?)
+    } else {
+        Program::load(binary)
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "redec", about = "redec - a fast multithreaded Rust decompiler")]
@@ -15,19 +75,40 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Binary overview: arch, sections, counts.
-    Info { binary: PathBuf },
+    Info {
+        binary: PathBuf,
+        #[command(flatten)]
+        dump: DumpArgs,
+    },
     /// List discovered functions.
     Functions {
         binary: PathBuf,
         #[arg(long, default_value_t = 40)]
         limit: usize,
+        #[command(flatten)]
+        dump: DumpArgs,
     },
     /// Disassemble the function at an address or symbol.
-    Disasm { binary: PathBuf, target: String },
+    Disasm {
+        binary: PathBuf,
+        target: String,
+        #[command(flatten)]
+        dump: DumpArgs,
+    },
     /// Decompile to goto-form pseudo-C.
-    Pseudo { binary: PathBuf, target: String },
+    Pseudo {
+        binary: PathBuf,
+        target: String,
+        #[command(flatten)]
+        dump: DumpArgs,
+    },
     /// Decompile to structured pseudo-C (if/else + loops).
-    Decomp { binary: PathBuf, target: String },
+    Decomp {
+        binary: PathBuf,
+        target: String,
+        #[command(flatten)]
+        dump: DumpArgs,
+    },
     /// List extracted strings.
     Strings {
         binary: PathBuf,
@@ -35,7 +116,11 @@ enum Cmd {
         limit: usize,
     },
     /// List PE imports: module, name-or-ordinal, IAT slot VA.
-    Imports { binary: PathBuf },
+    Imports {
+        binary: PathBuf,
+        #[command(flatten)]
+        dump: DumpArgs,
+    },
     /// Search for a numeric value as a 32-bit and 64-bit LE immediate.
     Constants { binary: PathBuf, value: String },
     /// Code references to an address.
@@ -68,6 +153,8 @@ enum Cmd {
         /// File of `address name` lines to apply before decompiling.
         #[arg(long)]
         names: Option<PathBuf>,
+        #[command(flatten)]
+        dump: DumpArgs,
     },
     /// Diff two binaries: identical / added / removed functions.
     Bindiff { a: PathBuf, b: PathBuf },
@@ -122,13 +209,13 @@ fn main() -> Result<()> {
     }));
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Info { binary } => info(&binary),
-        Cmd::Functions { binary, limit } => functions(&binary, limit),
-        Cmd::Disasm { binary, target } => disasm(&binary, &target),
-        Cmd::Pseudo { binary, target } => pseudo(&binary, &target, false),
-        Cmd::Decomp { binary, target } => pseudo(&binary, &target, true),
+        Cmd::Info { binary, dump } => info(&binary, &dump),
+        Cmd::Functions { binary, limit, dump } => functions(&binary, limit, &dump),
+        Cmd::Disasm { binary, target, dump } => disasm(&binary, &target, &dump),
+        Cmd::Pseudo { binary, target, dump } => pseudo(&binary, &target, false, &dump),
+        Cmd::Decomp { binary, target, dump } => pseudo(&binary, &target, true, &dump),
         Cmd::Strings { binary, limit } => strings(&binary, limit),
-        Cmd::Imports { binary } => imports(&binary),
+        Cmd::Imports { binary, dump } => imports(&binary, &dump),
         Cmd::Ue { binary, class, out, json } => ue(&binary, class, out, json),
         Cmd::Constants { binary, value } => constants(&binary, &value),
         Cmd::Xref { binary, target } => xref(&binary, &target),
@@ -137,7 +224,9 @@ fn main() -> Result<()> {
         Cmd::Audit { binary, json } => audit(&binary, json),
         Cmd::Bench { binary } => bench(&binary),
         Cmd::DecompAll { binary, out } => decomp_all(&binary, out),
-        Cmd::Dump { binary, out, names } => dump::dump(&binary, &out, names),
+        Cmd::Dump { binary, out, names, dump } => {
+            dump::dump(open(&binary, &dump)?, &out, names)
+        }
         Cmd::Bindiff { a, b } => bindiff(&a, &b),
         Cmd::ExportHeaders { binary, out } => export(&binary, &out, redec_core::export::headers),
         Cmd::ExportIda { binary, out } => export(&binary, &out, redec_core::export::ida_script),
@@ -191,12 +280,21 @@ fn resolve(prog: &Program, target: &str) -> Result<u64> {
     Err(anyhow!("could not resolve '{target}'"))
 }
 
-fn info(binary: &PathBuf) -> Result<()> {
-    let p = Program::load(binary)?;
+fn info(binary: &PathBuf, dump: &DumpArgs) -> Result<()> {
+    let p = open(binary, dump)?;
     println!("file        {}", p.bin.path);
     println!("arch        {}", p.bin.arch.as_str());
     println!("image base  {:#x}", p.bin.image_base);
     println!("entry       {:#x}", p.bin.entry);
+    if dump.is_dump() {
+        let opts = dump.options()?;
+        let layout = match redec_core::loader::dump_layout_of(binary, &opts)? {
+            Layout::Virtual => "virtual (memory image)",
+            Layout::File => "file (on-disk)",
+        };
+        println!("mode        dump, {layout} layout");
+        println!("imports     {} ({} from IAT map)", p.bin.imports.len(), opts.iat_map.len());
+    }
     println!("functions   {}", p.funcs.len());
     println!("strings     {}", p.strings.len());
     println!("xrefs       {}", p.xref.stats.refs);
@@ -213,8 +311,8 @@ fn info(binary: &PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn functions(binary: &PathBuf, limit: usize) -> Result<()> {
-    let p = Program::load(binary)?;
+fn functions(binary: &PathBuf, limit: usize, dump: &DumpArgs) -> Result<()> {
+    let p = open(binary, dump)?;
     println!("{} functions (showing {}):", p.funcs.len(), p.funcs.len().min(limit));
     for f in p.funcs.iter().take(limit) {
         let size = if f.end > f.va { f.end - f.va } else { 0 };
@@ -223,8 +321,8 @@ fn functions(binary: &PathBuf, limit: usize) -> Result<()> {
     Ok(())
 }
 
-fn disasm(binary: &PathBuf, target: &str) -> Result<()> {
-    let p = Program::load(binary)?;
+fn disasm(binary: &PathBuf, target: &str, dump: &DumpArgs) -> Result<()> {
+    let p = open(binary, dump)?;
     let va = resolve(&p, target)?;
     let f = p.find_function(va);
     let dis = redec_core::default_backend(p.bin.arch);
@@ -238,8 +336,8 @@ fn disasm(binary: &PathBuf, target: &str) -> Result<()> {
     Ok(())
 }
 
-fn pseudo(binary: &PathBuf, target: &str, structured: bool) -> Result<()> {
-    let p = Program::load(binary)?;
+fn pseudo(binary: &PathBuf, target: &str, structured: bool, dump: &DumpArgs) -> Result<()> {
+    let p = open(binary, dump)?;
     let va = resolve(&p, target)?;
     let f = p.find_function(va);
     let d = p.decompile(&f);
@@ -329,8 +427,8 @@ fn ue(binary: &PathBuf, class: Option<String>, out: Option<PathBuf>, json: Optio
     Ok(())
 }
 
-fn imports(binary: &PathBuf) -> Result<()> {
-    let p = Program::load(binary)?;
+fn imports(binary: &PathBuf, dump: &DumpArgs) -> Result<()> {
+    let p = open(binary, dump)?;
     println!("{} imports:", p.bin.imports.len());
     for imp in &p.bin.imports {
         let what = match (imp.display_name(), imp.ordinal) {

@@ -157,9 +157,8 @@ fn header(p: &Program, f: &Function, ix: &Indexes, blocks: usize, insns: usize, 
     h
 }
 
-pub fn dump(binary: &PathBuf, out: &PathBuf, names: Option<PathBuf>) -> Result<()> {
+pub fn dump(mut p: Program, out: &PathBuf, names: Option<PathBuf>) -> Result<()> {
     let t0 = Instant::now();
-    let mut p = Program::load(binary)?;
     let mut applied = 0usize;
     if let Some(path) = &names {
         for (va, name) in read_names(path)? {
@@ -327,7 +326,7 @@ pub fn dump(binary: &PathBuf, out: &PathBuf, names: Option<PathBuf>) -> Result<(
     std::fs::write(out.join("imports.tsv"), imports)?;
 
     let mut info = String::new();
-    let _ = writeln!(info, "file        {}", binary.display());
+    let _ = writeln!(info, "file        {}", p.bin.path);
     let _ = writeln!(info, "arch        {}", p.bin.arch.as_str());
     let _ = writeln!(info, "image base  {:#x}", p.bin.image_base);
     let _ = writeln!(info, "entry       {:#x}", p.bin.entry);

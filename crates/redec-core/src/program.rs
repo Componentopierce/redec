@@ -29,6 +29,19 @@ impl Program {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Program> {
         let p = path.as_ref();
         let bin = Binary::load(p).with_context(|| format!("loading {}", p.display()))?;
+        Ok(Program::from_binary(bin))
+    }
+
+    /// Load a file as a process dump (see [`Binary::load_dump`]) and analyze it.
+    pub fn load_dump<P: AsRef<Path>>(path: P, opts: &crate::loader::DumpOptions) -> Result<Program> {
+        let p = path.as_ref();
+        let bin =
+            Binary::load_dump(p, opts).with_context(|| format!("loading dump {}", p.display()))?;
+        Ok(Program::from_binary(bin))
+    }
+
+    /// Build the full analysis (strings, xrefs, functions, names) over a binary.
+    pub fn from_binary(bin: Binary) -> Program {
         let strings = StringTable::build(&bin);
         let xref = XrefIndex::build(&bin);
         let protector = func::protector_ranges(&bin);
@@ -67,14 +80,14 @@ impl Program {
             .collect();
         chunks.sort_unstable();
 
-        Ok(Program {
+        Program {
             bin,
             strings,
             names,
             xref,
             funcs,
             chunks,
-        })
+        }
     }
 
     pub fn resolver(&self) -> Resolver<'_> {

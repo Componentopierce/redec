@@ -32,7 +32,7 @@ pub use cfg::{BasicBlock, Cfg, SwitchTable};
 pub use disasm::{Disassembler, Flow, IcedBackend, Insn};
 pub use func::Function;
 pub use lift::LiftedFunction;
-pub use loader::Binary;
+pub use loader::{parse_iat_map, Binary, DumpOptions, Layout};
 pub use program::Program;
 pub use resolve::Resolver;
 pub use strings::StringTable;
