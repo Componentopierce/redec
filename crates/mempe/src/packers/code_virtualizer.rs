@@ -1,0 +1,313 @@
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use iced_x86::{FlowControl, Mnemonic};
+
+use super::oreans::same_register_move;
+use super::{Packer, entry_jumps};
+use crate::pe::bytes::read_u32;
+use crate::pe::{EXCEPTION_DIRECTORY, PeImage, PeModel, SectionModel};
+use crate::unpack::tables::{Restoration, point_at_kept_exception_table};
+use crate::unpack::x86::branches::{
+    REL32_LEN, decode_one, is_near_immediate, rel32_sites, rel32_target,
+};
+use crate::unpack::x86::opcodes::{CALL_REL32, JUMP_REL32, MAX_INSTRUCTION};
+use crate::unpack::x86::saves_context;
+use crate::unpack::{Origin, PackerId, PackerReport, Part, Unpacked, file_base};
+
+const NAME: PackerId = PackerId::CodeVirtualizer;
+const MAX_FLAGS_SAVE: usize = 16; // 4.0 pushes its return slot first
+const PROTECTED_MARKER: [u8; 32] = [
+    0x92, 0x8E, 0x46, 0x40, 0xE7, 0x8A, 0x94, 0x37, 0x9C, 0xD8, 0x8C, 0xAF, 0x62, 0x75, 0x2A, 0xFE,
+    0x6E, 0xD2, 0xBF, 0x0D, 0xF6, 0xE3, 0x22, 0x5B, 0xA9, 0xAB, 0xB8, 0x56, 0xF4, 0x24, 0xF9, 0x34,
+];
+const MARKER_ALIGN: usize = 16;
+const MIN_FILLER: usize = 3;
+const FILLER_REACH: usize = 0x10000;
+const MIN_STEALTH_CALLS: usize = 256;
+const STEALTH_CALL_GAP: usize = 16; // argument load, the call, an x86 stack fix
+const LISTED_BLOCKS: usize = 16;
+
+const DESTROYED: &str = "runs_as_bytecode";
+const DECRYPTED_ON_USE: &str = "decrypted_on_use";
+
+struct Entry {
+    site: usize,
+    machine: usize,
+    basis: &'static str,
+}
+
+struct Machine {
+    entries: Vec<Entry>,
+    strings: usize,
+    sections: Vec<Range<usize>>,
+    marked: bool,
+}
+
+fn find(image: &PeImage<'_>) -> Option<Machine> {
+    let bytes = image.bytes();
+    let model = image.model();
+    let bits = model.kind.bits();
+    let code: Vec<Range<usize>> = model
+        .sections
+        .iter()
+        .filter(|section| section.is_executable())
+        .map(SectionModel::range)
+        .collect();
+    let section_of = |at: usize| code.iter().find(|range| range.contains(&at));
+
+    let jumps: Vec<(Entry, usize)> = rel32_sites(bytes, &code, &[JUMP_REL32, CALL_REL32])
+        .filter_map(|(site, first)| {
+            let machine = entry_jumps(bytes, first).last().copied().unwrap_or(first);
+            (section_of(machine).is_some() && saves_flags_first(bytes, bits, first)).then_some((
+                Entry {
+                    site,
+                    machine,
+                    basis: "",
+                },
+                first,
+            ))
+        })
+        .collect();
+
+    let base = file_base(bytes, model)? as u64;
+    let mut contexts: HashMap<usize, bool> = HashMap::new();
+    for (_, first) in &jumps {
+        contexts
+            .entry(*first)
+            .or_insert_with(|| saves_context(bytes, base, bits, base + *first as u64));
+    }
+    let marked = code.iter().any(|range| carries_marker(bytes, range));
+
+    let stealth = stealth_leftover(bytes, &code);
+    let elsewhere = |entry: &Entry| section_of(entry.site) != section_of(entry.machine);
+    let mut entries: Vec<Entry> = jumps
+        .into_iter()
+        .filter_map(|(entry, first)| {
+            let section_end = section_of(entry.site).map_or(0, |range| range.end);
+            let away = elsewhere(&entry) || stealth;
+            let basis = if filler_after(bytes, entry.site, section_end) {
+                "block_filler"
+            } else if away && contexts.get(&first).copied().unwrap_or(false) {
+                "context_save"
+            } else {
+                return None;
+            };
+            Some(Entry { basis, ..entry })
+        })
+        .collect();
+    let blocks: HashSet<usize> = entries.iter().map(|entry| entry.site).collect();
+    entries.retain(|entry| {
+        rel32_target(bytes, entry.site).is_none_or(|first| !blocks.contains(&first))
+    });
+
+    // a compressed vm block calls the decompressor first
+    let bridged: HashMap<usize, usize> = entries
+        .iter()
+        .filter(|entry| bytes.get(entry.site) == Some(&JUMP_REL32))
+        .filter_map(|entry| Some((entry.site.checked_sub(REL32_LEN)?, entry.machine)))
+        .collect();
+    for entry in &mut entries {
+        if bytes.get(entry.site) == Some(&CALL_REL32)
+            && let Some(machine) = bridged.get(&entry.site)
+        {
+            entry.machine = *machine;
+        }
+    }
+    let calls: HashSet<usize> = entries
+        .iter()
+        .filter(|entry| bytes.get(entry.site) == Some(&CALL_REL32))
+        .map(|entry| entry.site)
+        .collect();
+    entries.retain(|entry| {
+        bytes.get(entry.site) != Some(&JUMP_REL32)
+            || entry
+                .site
+                .checked_sub(REL32_LEN)
+                .is_none_or(|call| !calls.contains(&call))
+    });
+
+    let sections: Vec<Range<usize>> = code
+        .iter()
+        .filter(|range| {
+            entries
+                .iter()
+                .any(|entry| elsewhere(entry) && range.contains(&entry.machine))
+        })
+        .cloned()
+        .collect();
+    entries.retain(|entry| !sections.iter().any(|range| range.contains(&entry.site)));
+
+    let (strings, entries): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|entry| {
+        entry
+            .site
+            .checked_sub(MIN_FILLER * 2)
+            .is_some_and(|at| filler_at(bytes, at))
+    });
+
+    let program_entry = read_u32(bytes, model.entry_point_offset).ok();
+    let entry_section = program_entry.and_then(|entry| section_of(entry as usize));
+    let beside_entry =
+        |entry: &Entry| entry_section.is_some() && section_of(entry.site) == entry_section;
+    if !entries.iter().chain(&strings).any(beside_entry) {
+        return None; // cv leaves the entry point in the program's own code
+    }
+
+    let machine = Machine {
+        strings: strings.len(),
+        entries,
+        sections,
+        marked,
+    };
+    (!machine.entries.is_empty() || machine.strings > 0).then_some(machine)
+}
+
+fn saves_flags_first(bytes: &[u8], bits: u32, start: usize) -> bool {
+    let mut at = start;
+    for _ in 0..MAX_FLAGS_SAVE {
+        let Some(window) = bytes.get(at..bytes.len().min(at + MAX_INSTRUCTION)) else {
+            return false;
+        };
+        let Some(insn) = decode_one(bits, window, at as u64) else {
+            return false;
+        };
+
+        match insn.mnemonic() {
+            Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq => return true,
+            _ if insn.rflags_modified() != 0 => return false,
+            _ => {}
+        }
+        at = match insn.flow_control() {
+            FlowControl::Next => insn.next_ip() as usize,
+            FlowControl::UnconditionalBranch if is_near_immediate(&insn) => {
+                insn.near_branch_target() as usize
+            }
+            _ => return false,
+        };
+    }
+
+    false
+}
+
+fn carries_marker(bytes: &[u8], range: &Range<usize>) -> bool {
+    let Some(code) = bytes.get(range.clone()) else {
+        return false;
+    };
+    (0..code.len())
+        .step_by(MARKER_ALIGN)
+        .any(|at| code[at..].starts_with(&PROTECTED_MARKER))
+}
+
+fn filler_at(bytes: &[u8], at: usize) -> bool {
+    (0..MIN_FILLER).all(|index| same_register_move(bytes, at + index * 2))
+}
+
+fn filler_after(bytes: &[u8], site: usize, end: usize) -> bool {
+    let start = site + REL32_LEN;
+    (start..end.min(start + FILLER_REACH)).any(|at| filler_at(bytes, at))
+}
+
+fn stealth_leftover(bytes: &[u8], code: &[Range<usize>]) -> bool {
+    let mut calls: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (at, target) in rel32_sites(bytes, code, &[CALL_REL32]) {
+        calls.entry(target).or_default().push(at);
+    }
+
+    calls.values_mut().any(|sites| {
+        sites.sort_unstable();
+        let mut run = 1;
+        sites.windows(2).any(|pair| {
+            run = if pair[1] - pair[0] <= STEALTH_CALL_GAP {
+                run + 1
+            } else {
+                1
+            };
+            run >= MIN_STEALTH_CALLS
+        })
+    })
+}
+
+fn in_code(model: &PeModel, rva: usize) -> bool {
+    model
+        .sections
+        .iter()
+        .any(|section| section.is_executable() && section.range().contains(&rva))
+}
+
+fn describe(machine: &Machine, report: &mut PackerReport) {
+    if !machine.entries.is_empty() {
+        report.lost_with(Part::VirtualizedCode, DESTROYED);
+    }
+    if machine.strings > 0 {
+        report.lost_with(Part::EncryptedStrings, DECRYPTED_ON_USE);
+    }
+
+    let place = match machine.sections.is_empty() {
+        true => "stealth",
+        false => "section",
+    };
+    report.fact("blocks", machine.entries.len());
+    report.fact("vm_place", place);
+    if machine.strings > 0 {
+        report.fact("strings", machine.strings);
+    }
+    if machine.marked {
+        report.fact("marker", 1);
+    }
+
+    for entry in machine.entries.iter().take(LISTED_BLOCKS) {
+        report.fact("block", format!("{:#x}->{:#x}", entry.site, entry.machine));
+    }
+    if machine.entries.len() > LISTED_BLOCKS {
+        report.fact("blocks_unlisted", machine.entries.len() - LISTED_BLOCKS);
+    }
+}
+
+fn unpack(image: &PeImage<'_>, _origin: &Origin<'_>) -> Option<Unpacked> {
+    let machine = find(image)?;
+    let model = image.model();
+
+    let mut report = PackerReport::new(NAME, None);
+    if machine.marked {
+        report.recognised_by("marker");
+    }
+    for entry in &machine.entries {
+        report.recognised_by(entry.basis);
+    }
+    if machine.entries.is_empty() {
+        report.recognised_by("string_filler");
+    }
+    let mut restored = image.bytes().to_vec();
+    let copied_into_code = model
+        .directory(&restored, EXCEPTION_DIRECTORY)
+        .is_some_and(|table| in_code(model, table.rva().as_usize()));
+    match point_at_kept_exception_table(&mut restored, model) {
+        Some(exceptions) => report.record(Part::Exceptions, exceptions),
+        None if copied_into_code => report.record(Part::Exceptions, Restoration::Lost),
+        None => {}
+    }
+    describe(&machine, &mut report);
+
+    let mut unpacked = match Unpacked::restored(restored, report, None) {
+        Ok(unpacked) => unpacked,
+        Err(refusal) => return Some(Unpacked::refused(NAME, None, refusal)),
+    };
+    unpacked.findings.packer_ranges = machine.sections;
+    Some(unpacked)
+}
+
+pub(super) struct CodeVirtualizer;
+
+impl Packer for CodeVirtualizer {
+    fn unpack(&self, image: &PeImage<'_>, origin: &Origin<'_>) -> Option<Unpacked> {
+        unpack(image, origin)
+    }
+
+    fn leaves_unpacked(&self, image: &PeImage<'_>) -> bool {
+        find(image).is_some()
+    }
+
+    fn packs(&self) -> bool {
+        false
+    }
+}

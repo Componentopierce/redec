@@ -220,6 +220,22 @@ packed, or IL2CPP binaries, long investigations across thousands of functions),
 use **Claude Opus 4.7**. In Claude Code, pick the model with `/model` or start with
 `claude --model claude-opus-4-7`.
 
+## Unpacking and the zword engine
+
+`redec decomp` and the MCP `redec_decompile` use [zword](https://github.com/sai2fast/zword) (Apache-2.0).
+`--native` selects redec's own lifter; `--dump` always uses it. zword's store is
+`%LOCALAPPDATA%\redec\zword`, or `REDEC_STORE`.
+
+`redec unpack` runs [MemPE](https://github.com/techlinn/MemPE) (MIT, vendored in `crates/mempe`).
+Build it with `cargo build --release`. **A file argument is executed**: use a VM for untrusted files.
+
+```
+redec unpack -- -i target.exe            # identify only, does not run it
+redec unpack -- -o out target.exe        # run it and dump
+redec unpack -- -p 1234 -o out           # dump a running process
+redec decomp out/target.exe 0x140001000
+```
+
 ## Workspace
 
 - **`redec-core`**: the engine (loader, disassembly, CFG, IR lifter, dataflow,

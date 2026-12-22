@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 redec-core = { path = "../redec-core" }
+redec-zword = { path = "../redec-zword" }
 anyhow.workspace = true
 rayon.workspace = true
 serde_json.workspace = true

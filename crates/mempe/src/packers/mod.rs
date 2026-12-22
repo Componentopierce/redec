@@ -1,0 +1,282 @@
+mod aspack;
+mod code_virtualizer;
+mod fsg;
+mod merged_sections;
+mod mew;
+mod mpress;
+mod oreans;
+mod pecompact;
+mod themida;
+mod upx;
+mod vmprotect;
+
+use std::ops::Range;
+
+use crate::AppResult;
+use crate::pe::bytes::read_u32;
+use crate::pe::parse::{map_disk_image, parse_disk_image, parse_memory_image};
+use crate::pe::{PeImage, PeKind, PeModel, TLS_DIRECTORY};
+use crate::unpack::x86::branches::rel32_target;
+use crate::unpack::x86::opcodes::{JUMP_REL8, JUMP_REL32};
+use crate::unpack::{Origin, Unpacked, x86};
+
+const SPLIT_BY_HEADER: &str = "header_code_fields";
+const NAMED_BY_CONTENTS: &str = "contents";
+const UNPROVEN_FLAGS: &str = "unproven_rwx";
+const MAX_ENTRY_HOPS: usize = 8;
+
+pub(crate) trait Packer: Sync {
+    fn unpack(&self, image: &PeImage<'_>, origin: &Origin<'_>) -> Option<Unpacked>;
+
+    fn original_code(&self, _image: &PeImage<'_>, _base: usize) -> Option<Vec<Range<usize>>> {
+        None
+    }
+
+    fn checks_debugger_directly(&self, _image: &PeImage<'_>) -> bool {
+        false
+    }
+
+    fn import_fixer(&self, _image: &PeImage<'_>) -> Option<usize> {
+        None
+    }
+
+    fn import_fixer_exit(&self, _code: &[u8]) -> Option<usize> {
+        None
+    }
+
+    fn leaves_unpacked(&self, _image: &PeImage<'_>) -> bool {
+        false
+    }
+
+    fn packs(&self) -> bool {
+        true
+    }
+}
+
+const PACKERS: [&dyn Packer; 9] = [
+    &upx::Upx,
+    &aspack::Aspack,
+    &mpress::Mpress,
+    &pecompact::Pecompact,
+    &fsg::Fsg,
+    &mew::Mew,
+    &themida::Themida,
+    &vmprotect::Vmprotect,
+    &code_virtualizer::CodeVirtualizer,
+];
+
+pub(crate) fn unpack(image: &PeImage<'_>, origin: &Origin<'_>) -> Option<Unpacked> {
+    let metered = x86::metered(|| first_unpacked(image, origin));
+    let mut unpacked = metered.result?;
+
+    let report = &mut unpacked.findings.report;
+    if metered.ran_dry {
+        report.fact("emulator_budget", "exhausted");
+    }
+    if metered.skipped_system_calls > 0 {
+        report.fact("syscalls_skipped", metered.skipped_system_calls);
+    }
+    if metered.skipped_api_calls > 0 {
+        report.fact("api_calls_skipped", metered.skipped_api_calls);
+    }
+
+    Some(unpacked)
+}
+
+fn first_unpacked(image: &PeImage<'_>, origin: &Origin<'_>) -> Option<Unpacked> {
+    let mut detected = None;
+
+    for packer in PACKERS {
+        if detected.is_some() && !packer.packs() {
+            break;
+        }
+        match packer.unpack(image, origin) {
+            Some(unpacked) if unpacked.image.is_some() => return Some(unpacked),
+            Some(unpacked) => {
+                detected.get_or_insert(unpacked);
+            }
+            None => {}
+        }
+    }
+
+    detected
+}
+
+pub(crate) fn detect(
+    image: &PeImage<'_>,
+    origin: &Origin<'_>,
+) -> Option<crate::unpack::PackerReport> {
+    unpack(image, origin).map(|unpacked| unpacked.findings.report)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum LayoutBasis {
+    KnownPacker,
+    StubSection,
+    NotPacked,
+    NoPacker,
+}
+
+pub(crate) struct ProgramLayout {
+    pub(crate) kind: PeKind,
+    pub(crate) entry: usize,
+    pub(crate) code: Vec<Range<usize>>,
+    pub(crate) basis: LayoutBasis,
+    pub(crate) fixer: Option<usize>,
+    pub(crate) tls_directory: Option<usize>,
+}
+
+impl ProgramLayout {
+    pub(crate) fn entry_stub_in_code(&self) -> bool {
+        self.basis == LayoutBasis::KnownPacker
+            && self.code.iter().any(|range| range.contains(&self.entry))
+    }
+}
+
+pub(crate) fn program_layout(bytes: &[u8], base: usize) -> AppResult<ProgramLayout> {
+    let image = parse_memory_image(bytes)?;
+    let model = image.model();
+    let entry = read_u32(bytes, model.entry_point_offset)? as usize;
+    let (code, basis) = program_code(&image, base, entry);
+    let tls_directory = model
+        .directory(bytes, TLS_DIRECTORY)
+        .map(|directory| directory.rva().as_usize());
+
+    Ok(ProgramLayout {
+        kind: model.kind,
+        entry,
+        code,
+        basis,
+        fixer: PACKERS
+            .iter()
+            .find_map(|packer| packer.import_fixer(&image)),
+        tls_directory,
+    })
+}
+
+pub(crate) fn checks_debugger_directly(file: &[u8]) -> bool {
+    let Some(mapped) = parse_disk_image(file)
+        .ok()
+        .and_then(|image| map_disk_image(file, image.model().image_size as usize))
+    else {
+        return false;
+    };
+
+    parse_memory_image(&mapped).is_ok_and(|image| {
+        PACKERS
+            .iter()
+            .any(|packer| packer.checks_debugger_directly(&image))
+    })
+}
+
+pub(crate) fn fixer_exit(code: &[u8]) -> Option<usize> {
+    PACKERS
+        .iter()
+        .find_map(|packer| packer.import_fixer_exit(code))
+}
+
+fn program_code(
+    image: &PeImage<'_>,
+    base: usize,
+    entry: usize,
+) -> (Vec<Range<usize>>, LayoutBasis) {
+    let packer = PACKERS
+        .iter()
+        .rev()
+        .find_map(|packer| packer.original_code(image, base));
+    if let Some(code) = packer {
+        return (code, LayoutBasis::KnownPacker);
+    }
+
+    let sections = &image.model().sections;
+    let parts: Vec<_> = sections
+        .iter()
+        .map(|section| SectionPart {
+            range: section.range(),
+            executable: section.is_executable(),
+            writable: section.is_writable(),
+            on_disk: section.raw_size != 0,
+        })
+        .collect();
+
+    match beside_stub(&parts, entry) {
+        Some(code) => {
+            let hops = entry_jumps(image.bytes(), entry);
+            let program = code
+                .into_iter()
+                .filter(|range| !hops.iter().any(|hop| range.contains(hop)))
+                .collect();
+            (program, LayoutBasis::StubSection)
+        }
+        None => {
+            let code = parts.into_iter().map(|part| part.range).collect();
+            let unpacked = PACKERS.iter().any(|packer| packer.leaves_unpacked(image));
+            (
+                code,
+                if unpacked {
+                    LayoutBasis::NotPacked
+                } else {
+                    LayoutBasis::NoPacker
+                },
+            )
+        }
+    }
+}
+
+struct SectionPart {
+    range: Range<usize>,
+    executable: bool,
+    writable: bool,
+    on_disk: bool,
+}
+
+pub(super) fn entry_jumps(bytes: &[u8], entry: usize) -> Vec<usize> {
+    let mut hops = Vec::new();
+    let mut at = entry;
+    while hops.len() < MAX_ENTRY_HOPS {
+        let next = match bytes.get(at) {
+            Some(&JUMP_REL32) => rel32_target(bytes, at),
+            Some(&JUMP_REL8) => bytes
+                .get(at + 1)
+                .and_then(|displacement| (at + 2).checked_add_signed(*displacement as i8 as isize)),
+            _ => None,
+        };
+        let Some(next) = next.filter(|next| *next < bytes.len() && !hops.contains(next)) else {
+            break;
+        };
+        hops.push(next);
+        at = next;
+    }
+    hops
+}
+
+fn beside_stub(parts: &[SectionPart], entry: usize) -> Option<Vec<Range<usize>>> {
+    let stub = parts
+        .iter()
+        .find(|part| part.range.contains(&entry))
+        .filter(|part| part.writable)?; // old packers omit the execute flag
+    let beside: Vec<_> = parts
+        .iter()
+        .filter(|part| part.range != stub.range)
+        .collect();
+
+    let first = parts.first()?;
+    let unpacked_into = first.range != stub.range && !first.on_disk;
+    (unpacked_into || beside.iter().any(|part| part.executable))
+        .then(|| beside.iter().map(|part| part.range.clone()).collect())
+}
+
+pub(crate) fn sections_before(
+    bytes: &[u8],
+    model: &PeModel,
+    end: usize,
+    executable: bool,
+) -> Vec<Range<usize>> {
+    model
+        .sections
+        .iter()
+        .filter(|section| section.is_executable() == executable)
+        .map(|section| section.range().start..section.range().end.min(bytes.len()))
+        .filter(|range| range.start < end && range.start < range.end)
+        .collect()
+}

@@ -1,0 +1,3 @@
+# zword needs 1.98.
+[toolchain]
+channel = "1.98.1"

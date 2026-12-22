@@ -102,12 +102,21 @@ enum Cmd {
         #[command(flatten)]
         dump: DumpArgs,
     },
-    /// Decompile to structured pseudo-C (if/else + loops).
+    /// Decompile to C. Uses zword; --native uses redec's own lifter.
     Decomp {
         binary: PathBuf,
         target: String,
+        /// redec's structured pseudo-C (implied by --dump).
+        #[arg(long)]
+        native: bool,
         #[command(flatten)]
         dump: DumpArgs,
+    },
+    /// Dump and unpack a program with MemPE. A <file> argument RUNS it.
+    /// Arguments go to mempe: `redec unpack -- -p 1234 -o out`.
+    Unpack {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
     },
     /// List extracted strings.
     Strings {
@@ -213,7 +222,14 @@ fn main() -> Result<()> {
         Cmd::Functions { binary, limit, dump } => functions(&binary, limit, &dump),
         Cmd::Disasm { binary, target, dump } => disasm(&binary, &target, &dump),
         Cmd::Pseudo { binary, target, dump } => pseudo(&binary, &target, false, &dump),
-        Cmd::Decomp { binary, target, dump } => pseudo(&binary, &target, true, &dump),
+        Cmd::Decomp { binary, target, native, dump } => {
+            if native || dump.is_dump() {
+                pseudo(&binary, &target, true, &dump)
+            } else {
+                decomp_zword(&binary, &target)
+            }
+        }
+        Cmd::Unpack { args } => unpack(&args),
         Cmd::Strings { binary, limit } => strings(&binary, limit),
         Cmd::Imports { binary, dump } => imports(&binary, &dump),
         Cmd::Ue { binary, class, out, json } => ue(&binary, class, out, json),
@@ -350,6 +366,26 @@ fn pseudo(binary: &PathBuf, target: &str, structured: bool, dump: &DumpArgs) -> 
     );
     print!("{}", if structured { &d.structured_c } else { &d.pseudo_c });
     Ok(())
+}
+
+fn decomp_zword(binary: &PathBuf, target: &str) -> Result<()> {
+    let d = redec_zword::decompile(binary, target)?;
+    println!("// zword: {}", d.status);
+    if let Some(w) = d.warning {
+        eprintln!("warning: {w}");
+    }
+    print!("{}", d.text);
+    Ok(())
+}
+
+/// Run the mempe that was built beside this executable and exit with its code.
+fn unpack(args: &[std::ffi::OsString]) -> Result<()> {
+    let exe = std::env::current_exe()?.with_file_name("mempe.exe");
+    if !exe.is_file() {
+        return Err(anyhow!("{} not found: cargo build --release -p mempe", exe.display()));
+    }
+    let status = std::process::Command::new(exe).args(args).status()?;
+    std::process::exit(status.code().unwrap_or(2));
 }
 
 fn strings(binary: &PathBuf, limit: usize) -> Result<()> {

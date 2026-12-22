@@ -71,7 +71,7 @@ fn tool_list() -> Value {
         },
         {
             "name": "redec_decompile",
-            "description": "Decompile a function to structured pseudo-C (strings/names resolved).",
+            "description": "Decompile a function to C with zword; the first line says complete or partial. Falls back to redec's own lifter, which has known bugs.",
             "inputSchema": { "type": "object", "properties": { "path": path, "target": target }, "required": ["path", "target"] }
         },
         {
@@ -123,10 +123,7 @@ fn handle_call(id: Option<Value>, req: &Value, cache: &mut HashMap<String, Progr
             Some(va) => disasm_text(prog, va),
             None => "could not resolve target".into(),
         },
-        "redec_decompile" => match resolve(prog, arg_target(&args)) {
-            Some(va) => prog.decompile(&prog.find_function(va)).structured_c,
-            None => "could not resolve target".into(),
-        },
+        "redec_decompile" => decompile_text(prog, arg_target(&args)),
         "redec_xref" => match resolve(prog, arg_target(&args)) {
             Some(va) => xref_text(prog, va),
             None => "could not resolve target".into(),
@@ -164,6 +161,25 @@ fn handle_call(id: Option<Value>, req: &Value, cache: &mut HashMap<String, Progr
     };
 
     tool_text(id, text)
+}
+
+fn decompile_text(prog: &Program, target: &str) -> String {
+    let va = resolve(prog, target);
+    // zword also resolves names redec has no symbol for.
+    let subject = va.map_or_else(|| target.to_string(), |va| format!("{va:#x}"));
+    match redec_zword::decompile(std::path::Path::new(&prog.bin.path), &subject) {
+        Ok(d) => {
+            let warning = d.warning.map_or_else(String::new, |w| format!("// warning: {w}\n"));
+            format!("// zword: {}\n{warning}{}", d.status, d.text)
+        }
+        Err(e) => match va {
+            Some(va) => format!(
+                "// zword failed ({e:#}); redec native output\n{}",
+                prog.decompile(&prog.find_function(va)).structured_c
+            ),
+            None => format!("could not decompile: {e:#}"),
+        },
+    }
 }
 
 fn arg_target(args: &Value) -> &str {

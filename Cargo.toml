@@ -5,6 +5,9 @@ members = [
     "crates/redec-cli",
     "crates/redec-mcp",
     "crates/redec-gui",
+    "crates/redec-zword",
+    # Vendored MemPE (MIT): dumps and unpacks processes. Windows only.
+    "crates/mempe",
 ]
 
 [workspace.package]
@@ -27,4 +30,4 @@ serde_json = "1"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"

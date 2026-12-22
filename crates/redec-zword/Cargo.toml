@@ -1,0 +1,10 @@
+[package]
+name = "redec-zword"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# zword (Apache-2.0), pinned: the decompile engine.
+zword = { git = "https://github.com/sai2fast/zword.git", rev = "1d2f55fbc66bf86f6896452122d0f94e26955190" }
